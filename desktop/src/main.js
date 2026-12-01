@@ -16,6 +16,7 @@ const prune = require('./lib/prune');
 const menus = require('./lib/menus');
 const importer = require('./lib/importer');
 const classify = require('./lib/classify');
+const dedup = require('./lib/dedup');
 const desktopwatch = require('./lib/desktopwatch');
 const stash = require('./lib/stash');
 const updater = require('./lib/updater');
@@ -1663,6 +1664,60 @@ function registerIpc() {
   });
 
 
+  /* ---------------- 清理重复项 ----------------
+   * 同一个程序被导入了两次（开始菜单的 `.lnk` 与注册表的 `.exe` 各一条）时，这里能认出来。
+   * 判据在 lib/dedup.js：类型 + 解析后的目标 + 参数 —— 参数不同一律不算重复
+   * （`Command Prompt` 与 `Developer Command Prompt` 都指向 cmd.exe，后者带一堆 /k 参数）。
+   */
+  ipcMain.handle('ql:dup:scan', async () => {
+    try {
+      const cfg = store.load();
+      const items = dedup.collectItems(cfg.groups);
+      const lnks = dedup.shortcutsToResolve(items);
+      const map = lnks.length ? await importer.resolveShortcuts(lnks) : new Map();
+      const r = dedup.findDuplicates(items, map);
+      return {
+        ok: true,
+        total: r.total,
+        groups: r.groups.map(g => ({
+          keep: {
+            id: g.keep.id, name: g.keep.name, groupName: g.keep.groupName, path: g.keep.path,
+          },
+          dups: g.dups.map(d => ({
+            id: d.id, name: d.name, groupName: d.groupName, path: d.path, type: d.type,
+          })),
+        })),
+      };
+    } catch (e) {
+      return { ok: false, msg: e.message, groups: [], total: 0 };
+    }
+  });
+
+  ipcMain.handle('ql:dup:apply', (_e, ids) => {
+    try {
+      const cfg = store.load();
+      const want = new Set((Array.isArray(ids) ? ids : []).map(String));
+      if (!want.size) return { ok: true, removed: 0 };
+      let backup = '';
+      try { backup = writeConfigBackup(cfg, 'dedup'); }
+      catch (e) { return { ok: false, msg: '备份没写成，已放弃这次清理：' + e.message, removed: 0 }; }
+      let removed = 0;
+      for (const g of cfg.groups) {
+        if (!Array.isArray(g.items)) continue;
+        g.items = g.items.filter(it => {
+          if (it && want.has(String(it.id))) { removed++; return false; }
+          return true;
+        });
+      }
+      store.save(cfg);
+      buildTray();
+      try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+      return { ok: true, removed, backup };
+    } catch (e) {
+      return { ok: false, msg: e.message, removed: 0 };
+    }
+  });
+
   /* 一键智能分类整理（设置 → 启动项维护）。
      ★ dryRun 只算不写盘，给「预览」用；真执行先备份整份配置，可撤销。 */
   ipcMain.handle('ql:classify:all', (_e, opts) => {
@@ -1714,7 +1769,7 @@ function registerIpc() {
   ipcMain.handle('ql:classify:undo', (_e, backupFile) => {
     const dir = path.join(dataLocation.dir, 'backup');
     const p = String(backupFile || '');
-    if (!p.startsWith(dir) || !/^(classify|stash)-/.test(path.basename(p))) {
+    if (!p.startsWith(dir) || !/^(classify|stash|dedup)-/.test(path.basename(p))) {
       return { ok: false, msg: '备份文件不合法' };
     }
     try {
@@ -1736,12 +1791,13 @@ function registerIpc() {
     let list = [];
     try {
       list = fs.readdirSync(dir)
-        .filter(f => /^(classify|stash)-/.test(f) && f.endsWith('.json'))
+        .filter(f => /^(classify|stash|dedup)-/.test(f) && f.endsWith('.json'))
         .map(f => {
           const file = path.join(dir, f);
           let mtime = 0, size = 0;
           try { const st = fs.statSync(file); mtime = st.mtimeMs; size = st.size; } catch { /* noop */ }
-          return { file, name: f, mtime, size, kind: f.startsWith('stash-') ? 'stash' : 'classify' };
+          const kind = f.startsWith('stash-') ? 'stash' : (f.startsWith('dedup-') ? 'dedup' : 'classify');
+          return { file, name: f, mtime, size, kind };
         })
         .sort((a, b) => b.mtime - a.mtime);
     } catch { /* 目录还不存在 = 没快照 */ }

@@ -137,14 +137,62 @@ $out | ConvertTo-Json -Compress -Depth 4
 
 /** 批量解析 .lnk，返回 Map<原路径, {target,args,cwd,desc}> */
 function resolveShortcuts(list) {
+  return resolveShortcutsChunked(list);
+}
+
+/**
+ * ★★ 这条命令为什么必须分块（v2.0.17 修的真实事故）：
+ *   PowerShell 是走 `-EncodedCommand` 传的，脚本里塞着「所有路径拼起来再 base64」的字符串，
+ *   Windows 单条命令行上限 32767 字符 —— 几百个 .lnk 一 base64 就超了，
+ *   `spawn` 直接失败（ENAMETOOLONG），整批**一个都没解析出来**，
+ *   于是所有开始菜单项都退回 `.lnk` 路径：图标空白、和注册表导入的 exe 项重复。
+ *   分块后每块 40 条，实测 178 条 lnk 从「8ms 返回空」变成正常解析。
+ */
+const LNK_CHUNK = 40;
+const LNK_PARALLEL = 3;
+
+function resolveShortcutsChunked(list) {
+  const all = (list || []).filter(Boolean);
+  const map = new Map();
+  if (!all.length) return Promise.resolve(map);
+  if (process.platform !== 'win32') return Promise.resolve(map);
+
+  const chunks = [];
+  for (let i = 0; i < all.length; i += LNK_CHUNK) chunks.push(all.slice(i, i + LNK_CHUNK));
+
+  return new Promise(resolve => {
+    let next = 0;
+    let running = 0;
+    let done = 0;
+    const finish = () => { if (done === chunks.length) resolve(map); };
+    const pump = () => {
+      while (running < LNK_PARALLEL && next < chunks.length) {
+        const part = chunks[next++];
+        running++;
+        resolveChunk(part).then(m => {
+          for (const [k, v] of m) map.set(k, v);
+        }).catch(() => { /* 单块失败就少几条，别拖垮整批 */ }).then(() => {
+          running--; done++; finish(); pump();
+        });
+      }
+    };
+    pump();
+    if (!chunks.length) resolve(map);
+  });
+}
+
+/** 解析一小批（一条 PowerShell 命令装得下的量）。 */
+function resolveChunk(list) {
   return new Promise(resolve => {
     const map = new Map();
     if (!list.length) return resolve(map);
-    if (process.platform !== 'win32') return resolve(map);
 
     const b64 = Buffer.from(list.join('|'), 'utf8').toString('base64');
     const script = PS_LNK.replace('__B64__', b64);
     const enc = Buffer.from(script, 'utf16le').toString('base64');
+    // ★ 命令行上限（32767）算的是**编码后**的长度：UTF-16LE 再 base64 会把体积放大 8/3。
+    //   超过就别硬发 —— spawn 会 ENAMETOOLONG，整块静默丢光。
+    if (enc.length > 30000) return resolve(map);
 
     let child;
     try {

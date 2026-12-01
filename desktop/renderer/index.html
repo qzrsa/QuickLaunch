@@ -469,6 +469,13 @@
             </div>
             <div class="act-row">
               <div class="act-txt">
+                <div class="act-t">清理重复项</div>
+                <div class="act-d">同一个程序被导入了两次时（开始菜单的快捷方式 + 注册表的程序信息）会列出来，勾选后删掉多余的。★ 参数不同的一律不算重复（`cmd` 与「开发者命令提示」都指向 cmd.exe，后者带参数）</div>
+              </div>
+              <button class="btn sm" id="btnDupScan">检查…</button>
+            </div>
+            <div class="act-row">
+              <div class="act-txt">
                 <div class="act-t">清理无效项</div>
                 <div class="act-d">只列路径确实不存在的项；U 盘没插、网络盘、只写命令名都算“存疑”，默认不动。删前自动备份，可撤销</div>
               </div>
@@ -647,6 +654,35 @@
       <span class="muted-note" id="snapCount"></span>
       <div class="spacer"></div>
       <button class="btn sm" data-close>关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 清理重复项 ===================== -->
+<div class="overlay" id="dupOverlay" hidden>
+  <div class="modal wide">
+    <div class="modal-head">
+      <div class="mh-ic">🧬</div>
+      <div>
+        <h2>清理重复项</h2>
+        <p id="dupSub">检查中…</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="x-btn" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="prune-bar">
+        <button class="btn sm" id="btnDupAll">全选多余项</button>
+        <button class="btn sm" id="btnDupNone">全不选</button>
+        <span class="muted-note">每组只保留其中一个，勾掉的会留下</span>
+      </div>
+      <div class="scan-list" id="dupList"></div>
+    </div>
+    <div class="modal-foot">
+      <span id="dupCount" class="muted-note">已选 0 项</span>
+      <div class="spacer"></div>
+      <button class="btn sm" data-close>取消</button>
+      <button class="btn danger sm" id="btnDupGo">删除选中项</button>
     </div>
   </div>
 </div>

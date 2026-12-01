@@ -1,0 +1,108 @@
+'use strict';
+/**
+ * 启动项去重：找出「其实是同一个东西」的重复项。
+ *
+ * 为什么会重复（本机实测的原因）：
+ *   ① 开始菜单导入的是 `.lnk`，注册表导入的是 `.exe` —— 同一条路径不同写法，
+ *      导入时的「按 path 去重」根本认不出是同一个程序；
+ *   ② 同一个 exe 在开始菜单里挂了好几个不同名字的快捷方式（`爱奇艺` / `爱奇艺PC客户端`）；
+ *   ③ 同一项被导入过两次（旧版本的 `.lnk` 解析失败会退回落 `.lnk`，再导一次就多一份）。
+ *
+ * 判据（宁可不合并，也不合并错）：
+ *   - 身份 = `类型 + 解析后的目标 + 参数`。**参数必须一起比** ——
+ *     `cmd.exe` 既是「命令提示符」又是「Developer Command Prompt」（后者带 /k 一堆参数），
+ *     只看 exe 会把它们当重复删掉，那是灾难。
+ *   - 解析不到目标的 `.lnk` / `.url` 退回用原路径；其它项用路径；都空才用名字 + 类型。
+ *   - 只比同类型（app 与 folder 永不互相判重）。
+ *
+ * 本文件是纯函数（目标解析结果由调用方注入），smoke 里直接测。
+ */
+
+/** 路径归一：统一反斜杠、小写、去首尾空白。 */
+function normPath(p) {
+  return String(p || '').replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase().trim();
+}
+
+/** 参数归一：合并空白、小写（同一命令的大小写不敏感）。 */
+function normArgs(a) {
+  return String(a || '').replace(/\s+/g, ' ').toLowerCase().trim();
+}
+
+/**
+ * 一项的「身份」。resolved 是该 .lnk 解析出来的 { target, args }（没有就传 null）。
+ * ★ 参数必须参与身份：`cmd.exe` 与「Developer Command Prompt」（cmd.exe /k ...）是两回事。
+ */
+function identityOf(it, resolved) {
+  const type = String((it && it.type) || 'app');
+  const target = resolved && resolved.target;
+  const p = String(target || (it && it.path) || '').trim();
+  if (p) {
+    const args = (resolved && resolved.args) || (it && it.args) || '';
+    return `${type}|p:${normPath(p)}|a:${normArgs(args)}`;
+  }
+  return `${type}|n:${String((it && it.name) || '').toLowerCase().trim()}`;
+}
+
+/** 挑一个"留着更合适"的：收藏 > 用过 > 直接指向 exe（不是 .lnk）> 建得早。 */
+function better(a, b) {
+  const score = x => (x.favorite ? 1e6 : 0) + (x.useCount || 0) * 10
+    + (/\.(lnk|url)$/i.test(x.path || '') ? 0 : 100)
+    + (x.createdAt ? -x.createdAt / 1e9 : 0);
+  return score(a) >= score(b) ? a : b;
+}
+
+/**
+ * @param {Array<{id,groupId,groupName,name,path,type,favorite,useCount,createdAt}>} items
+ * @param {Map<string,{target:string,args:string}>} resolveMap  按 item.path 索引的解析结果
+ * @returns {{ groups: {keep:object, dups:object[]}[], removeIds: string[], total:number }}
+ */
+function findDuplicates(items, resolveMap) {
+  const map = new Map();
+  for (const it of items || []) {
+    if (!it || !it.id) continue;
+    const r = resolveMap && resolveMap.get(it.path);
+    const key = identityOf(it, r);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(it);
+  }
+
+  const groups = [];
+  const removeIds = [];
+  for (const arr of map.values()) {
+    if (arr.length < 2) continue;
+    // 两两挑出「最该留的」
+    let keep = arr[0];
+    for (const it of arr.slice(1)) keep = better(keep, it);
+    const dups = arr.filter(it => it !== keep);
+    groups.push({ keep, dups });
+    for (const d of dups) removeIds.push(d.id);
+  }
+  // 组按「要删的项数」降序，界面上一眼看到最脏的那堆
+  groups.sort((a, b) => b.dups.length - a.dups.length);
+  return { groups, removeIds, total: removeIds.length };
+}
+
+/** 从配置里摊平所有项（带上它所在的分组信息）。 */
+function collectItems(groups) {
+  const out = [];
+  for (const g of groups || []) {
+    for (const it of (g && g.items) || []) {
+      if (!it || !it.id) continue;
+      out.push({
+        id: it.id, groupId: g.id, groupName: g.name,
+        name: it.name, path: it.path, type: it.type,
+        favorite: !!it.favorite, useCount: it.useCount || 0, createdAt: it.createdAt || 0,
+      });
+    }
+  }
+  return out;
+}
+
+/** 哪些项需要解析 .lnk 目标（只挑快捷方式，别拿几百个 exe 去问）。 */
+function shortcutsToResolve(items) {
+  return (items || [])
+    .filter(it => /\.lnk$/i.test(String(it.path || '')))
+    .map(it => it.path);
+}
+
+module.exports = { findDuplicates, collectItems, shortcutsToResolve, identityOf, better, normPath, normArgs };

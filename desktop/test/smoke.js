@@ -304,8 +304,18 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
   ok(items.length > 0, `扫到 ${items.length} 个候选（${dt}ms）`);
   ok(items.every(i => i.name && i.path && i.source), '每项含 name/path/source');
   ok(items.every(i => i.type === 'app'), '类型统一为 app');
-  const dup = items.length - new Set(items.map(i => i.name.toLowerCase())).size;
-  ok(dup === 0, `按名称去重，重复 ${dup} 条`);
+  // ★ v2.0.17 起改判「真正要启动的东西」：目标 + 参数。
+  //   按名字去重是错的 —— 两个不同程序同名（`Steam` 装了两份、`Microsoft Edge` 的主程序与
+  //   带参数的快捷方式）会被误杀；反过来同一个程序挂两个名字（`爱奇艺` / `爱奇艺PC客户端`）又认不出来。
+  const dup = items.length - new Set(items.map(i => `${String(i.path).toLowerCase()}|${String(i.args || '').toLowerCase()}`)).size;
+  ok(dup === 0, `按「目标 + 参数」去重，重复 ${dup} 条`);
+  const stillLnk = items.filter(i => /\.lnk$/i.test(i.path));
+  // ★ 少数 .lnk 的目标是 shell 命名空间（「此电脑」「控制面板」「运行」）或网址，
+  //   TargetPath 本来就是空的，解析不出来是正常的；旧 bug 则是几百条一条都解析不出。
+  ok(stillLnk.length < items.length * 0.1,
+    `开始菜单的 .lnk 基本都解析成了真实目标（残留 ${stillLnk.length}/${items.length} 条，都是没有目标路径的 shell 快捷方式）`);
+  ok(items.filter(i => /(^|\\)unins|vcredist|\\Package Cache\\/i.test(i.path)).length === 0,
+    '★ 注册表里的卸载器/安装包没被当成启动项导入（点一下就是"要不要卸载"，纯噪声）');
   console.log('    示例:', items.slice(0, 5).map(i => `${i.name}[${i.source}]`).join(', '));
 
   const t1 = Date.now();
@@ -3625,14 +3635,14 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     ok(/Array\.isArray\(itemIds\)/.test(mainSrcC) && /keep\.has\(mv\.itemId\)/.test(mainSrcC),
       '★ 执行整理按 itemIds 过滤（只动勾选的项）');
     ok(/ipcMain\.handle\('ql:classify:list'/.test(mainSrcC)
-      && /\^\(classify\|stash\)-/.test(mainSrcC),
-      '★ 主进程暴露快照列表 classify:list（整理 + 收纳两类都列）');
+      && /\^\(classify\|stash\|dedup\)-/.test(mainSrcC),
+      '★ 主进程暴露快照列表 classify:list（整理 + 收纳 + 去重三类都列）');
     ok(/MAX_CONFIG_SNAPS/.test(mainSrcC) && /files\.slice\(MAX_CONFIG_SNAPS\)/.test(mainSrcC),
-      '★ 配置快照（整理/收纳）最多保留 10 份，超出删最旧（v2.0.5）');
+      '★ 配置快照（整理/收纳/去重）最多保留 10 份，超出删最旧（v2.0.5）');
     ok(/ipcMain\.handle\('ql:classify:undo'/.test(mainSrcC)
-      && /\^\(classify\|stash\)-/.test(mainSrcC)
+      && /\^\(classify\|stash\|dedup\)-/.test(mainSrcC)
       && /!p\.startsWith\(dir\)/.test(mainSrcC),
-      '恢复只认 data/backup 下的 classify-* / stash-*，且必须在备份目录里，别的不放行');
+      '恢复只认 data/backup 下的 classify-* / stash-* / dedup-*，且必须在备份目录里，别的不放行');
     ok(/ipcMain\.handle\('ql:bg:pick'/.test(mainSrcC) && /toJPEG\(85\)/.test(mainSrcC),
       '★ 主进程选背景图：nativeImage 缩放 + 转 JPEG dataURL（v2.0.6）');
 
@@ -3952,8 +3962,130 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(/snap-more/.test(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8'))
         && /snap-tag/.test(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8')),
         '快照更多按钮与「整理/收纳」标签有样式');
-      ok(/kind: f\.startsWith\('stash-'\) \? 'stash' : 'classify'/.test(mainSrcC),
-        '★ 列表带回 kind，界面上能区分「整理」与「收纳」快照');
+      ok(/const kind = f\.startsWith\('stash-'\) \? 'stash' : \(f\.startsWith\('dedup-'\) \? 'dedup' : 'classify'\)/.test(mainSrcC),
+        '★ 列表带回 kind，界面上能区分「整理」「收纳」「去重」快照');
+    }
+
+    // —— v2.0.17：启动项去重 + .lnk 批量解析分块 ——
+    {
+      const dedup = require('../src/lib/dedup');
+      const scanSrcQ = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'scan.js'), 'utf8');
+      const impSrcQ = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'importer.js'), 'utf8');
+      const appSrcQ = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      const preloadQ = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+      const htmlQ = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+      const cssQ = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+
+      // ① 身份 = 类型 + 目标 + 参数
+      const npA = { id: 'a', name: 'Notepad', path: 'C:\\Windows\\notepad.exe', type: 'app' };
+      const npB = { id: 'b', name: '记事本', path: 'c:/windows/NOTEPAD.exe', type: 'app' };
+      ok(dedup.identityOf(npA, null) === dedup.identityOf(npB, null),
+        '★ 同一条路径换个大小写/斜杠方向仍算同一个（归一后再比）');
+      const cmd1 = { id: 'c', name: '命令提示符', path: 'cmd.exe', type: 'app' };
+      const cmd2 = { id: 'd', name: 'Developer Command Prompt', path: 'cmd.exe', type: 'app', args: '/k "C:\\VsDevCmd.bat"' };
+      ok(dedup.identityOf(cmd1, null) !== dedup.identityOf(cmd2, null),
+        '★★ 参数不同不算重复（cmd.exe 与带 /k 的开发人员命令行是两回事，误删就是灾难）');
+      ok(dedup.identityOf({ id: 'e', path: 'C:\\x.exe', type: 'app', args: '  -N   foo ' }, null)
+        === dedup.identityOf({ id: 'f', path: 'C:\\x.exe', type: 'app', args: '-n foo' }, null),
+        '参数也做归一（多余空白、大小写不影响判重）');
+      ok(dedup.identityOf({ id: 'g', path: 'C:\\x.lnk', type: 'app' }, { target: 'C:\\x.exe', args: '' })
+        === dedup.identityOf({ id: 'h', path: 'C:\\x.exe', type: 'app' }, null),
+        '★ 给了 .lnk 解析结果就按目标判身份（.lnk 与 .exe 才认得出是同一个程序）');
+      ok(dedup.identityOf({ id: 'i', name: 'D', path: 'C:\\d', type: 'folder' }, null)
+        !== dedup.identityOf({ id: 'j', name: 'D', path: 'C:\\d', type: 'app' }, null),
+        '不同类型（文件夹 / 程序）永不互相判重');
+
+      // ② 留哪条：收藏 > 用过 > 直接指向 exe > 建得早
+      const lnkI = { id: 'k', path: 'C:\\a.lnk', type: 'app' };
+      const exeI = { id: 'l', path: 'C:\\a.exe', type: 'app' };
+      ok(dedup.better(lnkI, exeI) === exeI, '★ 直接指向 exe 的那条留下（.lnk 图标还得再解析一次）');
+      ok(dedup.better({ id: 'm', path: 'C:\\a.lnk', favorite: true }, exeI).id === 'm',
+        '收藏优先于「直接指向 exe」');
+      ok(dedup.better({ id: 'n', path: 'C:\\a.exe', useCount: 9 }, { id: 'o', path: 'C:\\a.exe' }).id === 'n',
+        '都没收藏时，用得多的留下');
+
+      // ③ 分组结果：一条留下、其余全进 removeIds；干净项一个都不动
+      const found = dedup.findDuplicates([
+        { id: '1', groupId: 'g1', groupName: '软件', name: 'QQ', path: 'C:\\QQ.exe', type: 'app', useCount: 3 },
+        { id: '2', groupId: 'g2', groupName: '社交', name: 'QQ', path: 'C:\\qq.lnk', type: 'app' },
+        { id: '3', groupId: 'g1', groupName: '软件', name: 'A', path: 'C:\\a.exe', type: 'app' },
+      ], new Map([['C:\\qq.lnk', { target: 'C:\\QQ.exe', args: '' }]]));
+      ok(found.groups.length === 1 && found.total === 1 && found.removeIds[0] === '2',
+        `★ .lnk 解析到同一个 exe → 判为重复，只删快捷方式那条（实收 ${found.total} 项）`);
+      ok(found.groups[0].keep.id === '1', '留下的那条是「用过 + 直接指向 exe」的');
+      const three = dedup.findDuplicates([
+        { id: 'x1', name: 'X', path: 'C:\\x.exe', type: 'app' },
+        { id: 'x2', name: 'X', path: 'C:\\x.exe', type: 'app' },
+        { id: 'x3', name: 'X 副本', path: 'C:\\x.exe', type: 'app' },
+      ], null);
+      ok(three.groups.length === 1 && three.groups[0].dups.length === 2 && three.total === 2,
+        '同一个程序三份 → 留一份、删两份');
+      ok(dedup.findDuplicates([], null).total === 0 && dedup.findDuplicates(null, null).total === 0,
+        '空配置不报错');
+
+      // ④ 摊平 + 只挑 .lnk 去解析
+      const flat = dedup.collectItems([
+        { id: 'g1', name: '软件', items: [{ id: 'p', name: 'A', path: 'C:\\a.lnk', type: 'app' }, { id: 'q', name: 'B', path: 'C:\\b.exe', type: 'app' }] },
+      ]);
+      ok(flat.length === 2 && flat[0].groupId === 'g1' && flat[0].groupName === '软件',
+        '摊平后每项都带分组信息（界面要显示「在哪一组」）');
+      ok(dedup.shortcutsToResolve(flat).length === 1 && dedup.shortcutsToResolve(flat)[0] === 'C:\\a.lnk',
+        '★ 只拿 .lnk 去问 PowerShell（几百个 exe 不必解析）');
+
+      // ⑤ 导入时就去重：开始菜单按「目标 + 参数」，注册表跳过已出现的 exe
+      ok(/const menu = scanStartMenu\(\)/.test(scanSrcQ) && /importer\.resolveShortcuts\(lnks\)/.test(scanSrcQ),
+        '★ 开始菜单的 .lnk 先解析成真实目标再参与判重（否则 .lnk 与 .exe 永远认不出是同一个）');
+      const keyLine = (scanSrcQ.match(/const key = .*/) || [''])[0];
+      ok(/out\.path/.test(keyLine) && /out\.args/.test(keyLine) && /toLowerCase/.test(keyLine),
+        `开始菜单内部按「目标 + 参数」判重（当前：${keyLine.trim()}）`);
+      ok(!/seen\.has\(it\.name\)|seen\.has\(name\)|seen\.has\(base\)/.test(scanSrcQ),
+        '★ 旧的「按名字判重」已删（同名不同程序会被误杀）');
+      ok(/if \(exeSeen\.has\(exe\)\) continue;/.test(scanSrcQ),
+        '★ 注册表里同一个 exe 已在开始菜单出现就跳过（那条只是安装信息，没参数、图标也常常不是主程序）');
+
+      // ⑥ .lnk 批量解析必须分块：一条 PowerShell 命令装不下几百条
+      const chunkN = Number((impSrcQ.match(/const LNK_CHUNK = (\d+)/) || [])[1]);
+      ok(chunkN > 0 && chunkN <= 60, `★ 每批 ${chunkN} 条（几百条一次 base64 会撑爆命令行上限）`);
+      ok(/enc\.length > 30000/.test(impSrcQ),
+        '★★ 编码后超 30000 字符就整块放弃（PowerShell 命令上限 32767，超了 spawn 报 ENAMETOOLONG 还静默返回空 —— 所有 .lnk 会退回快捷方式路径、图标空白、与注册表项重复）');
+      ok(/function resolveShortcutsChunked/.test(impSrcQ) && /resolveShortcutsChunked\(list\)/.test(impSrcQ),
+        'resolveShortcuts 走分块实现（函数名留着，调用方不用改）');
+      ok(/running < LNK_PARALLEL/.test(impSrcQ) && /catch\(\(\) => \{ \/\* 单块失败/.test(impSrcQ),
+        '几块并行跑，单块失败只少几条、不拖垮整批');
+
+      // ⑦ 主进程两个口：找重复 / 删重复（删前备份，可撤销）
+      ok(/ipcMain\.handle\('ql:dup:scan'/.test(mainSrcC) && /ipcMain\.handle\('ql:dup:apply'/.test(mainSrcC),
+        '主进程两个 IPC：找重复 / 删重复');
+      const dupAt = mainSrcC.indexOf("ipcMain.handle('ql:dup:apply'");
+      const dupSrc = mainSrcC.slice(dupAt, dupAt + 1500);
+      ok(dupSrc.indexOf("writeConfigBackup(cfg, 'dedup')") < dupSrc.indexOf('store.save(cfg)'),
+        '★ 删之前先备份整份配置（快照里能恢复）');
+      ok(/备份没写成，已放弃这次清理/.test(dupSrc), '备份写不出来就整批放弃，一项都不删');
+      ok(/const items = dedup\.collectItems\(cfg\.groups\)/.test(mainSrcC)
+        && /dedup\.findDuplicates\(items, map\)/.test(mainSrcC),
+        '扫描口先摊平配置、再交给纯函数找重复');
+      ok(/\/\^\(classify\|stash\|dedup\)-/.test(mainSrcC), '★ 撤销白名单认 dedup- 快照（否则删完撤销不了）');
+      ok(/const kind = f\.startsWith\('stash-'\) \? 'stash' : \(f\.startsWith\('dedup-'\)/.test(mainSrcC),
+        '快照列表带 dedup 类型（界面上看得到「去重」标签）');
+
+      // ⑧ 界面接线
+      ok(/btnDupScan'\)\.addEventListener\('click', openDupScan\)/.test(appSrcQ)
+        && /btnDupGo'\)\.addEventListener\('click', doDupApply\)/.test(appSrcQ),
+        '「检查…」按钮与弹窗「删除」都接线了');
+      ok(/function doDupApply[\s\S]{0,900}confirmDialog\(/.test(appSrcQ), '★ 删之前再确认一次');
+      ok(/dupPreview = \{ groups: r\.groups, picked: new Set\(r\.groups\.flatMap\(/.test(appSrcQ),
+        '默认全选（每组推荐的删除项已由 better() 挑过，用户还能自己勾掉）');
+      ok(/dupScan: \(\) => ipcRenderer\.invoke\('ql:dup:scan'\)/.test(preloadQ)
+        && /dupApply: ids => ipcRenderer\.invoke\('ql:dup:apply', ids\)/.test(preloadQ),
+        'preload 暴露 dupScan / dupApply');
+      ok(htmlQ.includes('id="btnDupScan"') && htmlQ.includes('id="dupOverlay"') && htmlQ.includes('id="dupList"'),
+        '设置里有「清理重复项」入口，弹窗独立');
+      ok(/snap-tag\.dedup/.test(cssQ) && /class="snap-tag dedup">去重/.test(appSrcQ),
+        '快照列表的「去重」标签有独立配色');
+      ok(/function renderDupList[\s\S]{0,700}第 \$\{gi \+ 1\} 组 · 保留/.test(appSrcQ),
+        '★ 每组明写「保留哪条」—— 不能让人猜删的是哪一条');
+      ok(/scan-item[\s\S]{0,80}data-id=/.test(appSrcQ) && /dupCount/.test(appSrcQ),
+        '逐项勾选 + 实时显示已选数量');
     }
 
     // —— v2.0.0：网站真实 favicon ——

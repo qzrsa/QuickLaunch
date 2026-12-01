@@ -783,6 +783,7 @@ body.edit-mode .content { padding-bottom: 108px; }
   border: 1px solid var(--line);
 }
 .snap-tag.stash { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.snap-tag.dedup { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
 
 /* 桌面收纳进度条：就长在那一行下面，不弹窗、不挡视线 */
 .stash-prog { display: grid; gap: 6px; padding: 0 0 12px; }

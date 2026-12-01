@@ -1854,7 +1854,9 @@ function snapRow(s) {
   const size = s.size > 1024 ? (s.size / 1024).toFixed(0) + ' KB' : s.size + ' B';
   const tag = s.kind === 'stash'
     ? '<span class="snap-tag stash">收纳</span>'
-    : '<span class="snap-tag">整理</span>';
+    : (s.kind === 'dedup'
+      ? '<span class="snap-tag dedup">去重</span>'
+      : '<span class="snap-tag">整理</span>');
   return `<div class="snap-item">
       ${tag}
       <span class="snap-time">${time}</span>
@@ -1889,8 +1891,7 @@ async function refreshClassifySnaps() {
   }
 }
 
-/** 「全部快照」窗口：完整的列表（可滚动），恢复走的是同一条路。 */
-async function openSnapshots() {
+/** 「全部快照」窗口：完整的列表（可滚动），恢复走的是同一条路。 */async function openSnapshots() {
   const box = $('#snapAllList');
   if (!box) return;
   let list = state.snaps;
@@ -1905,6 +1906,79 @@ async function openSnapshots() {
   $('#snapCount').textContent = `共 ${list.length} 份 · 最多保留 10 份（按类型各 10 份）`;
   $('#snapSub').textContent = '整理与收纳前都会自动留一份，最多保留 10 份';
   $('#snapOverlay').hidden = false;
+}
+
+/* ------------------------------------------------------------ 去重 */
+
+/** 检查重复项：主进程解析 .lnk 目标后按「类型 + 目标 + 参数」分组（参数不同不算重复）。 */
+let dupPreview = null;
+
+async function openDupScan() {
+  // 老配置里几百个 .lnk 要逐个问 PowerShell，实测 3~4 秒 —— 按钮得先变个样，不然像没点着
+  const btn = $('#btnDupScan');
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  let r;
+  try { r = await API.dupScan(); }
+  catch (err) {
+    btn.disabled = false; btn.textContent = '检查…';
+    return toast('bad', '检查失败', (err && err.message) || '');
+  }
+  btn.disabled = false;
+  btn.textContent = '检查…';
+  if (!r || r.ok === false) return toast('bad', '检查失败', (r && r.msg) || '');
+  if (!r.total) return toast('info', '没有重复项', '列表里没有「同一个程序两条记录」的情况');
+
+  dupPreview = { groups: r.groups, picked: new Set(r.groups.flatMap(g => g.dups.map(d => d.id))) };
+  renderDupList();
+  $('#dupOverlay').hidden = false;
+}
+
+function renderDupList() {
+  const p = dupPreview;
+  if (!p) return;
+  $('#dupList').innerHTML = p.groups.map((g, gi) => {
+    const head = `<div class="prune-sec">第 ${gi + 1} 组 · 保留
+      <b>${esc(g.keep.name)}</b>
+      <em>${esc(g.keep.groupName)} · ${esc(g.keep.path)}</em></div>`;
+    const rows = g.dups.map(d => {
+      const on = p.picked.has(d.id);
+      return `<div class="scan-item${on ? ' on' : ''}" data-id="${d.id}">
+        <div class="cb">${on ? '✓' : ''}</div>
+        <div class="si-txt">
+          <b>${esc(d.name)}<span class="gsrc">${esc(d.groupName)}</span></b>
+          <span>${esc(d.path)}</span>
+        </div>
+      </div>`;
+    }).join('');
+    return head + rows;
+  }).join('');
+  $('#dupCount').textContent = `已选 ${p.picked.size} 项`;
+  $('#dupSub').textContent = `共 ${p.groups.length} 组重复 · 勾掉哪条就保留哪条`;
+  $('#btnDupGo').disabled = !p.picked.size;
+}
+
+async function doDupApply() {
+  const p = dupPreview;
+  if (!p || !p.picked.size) return;
+  const ids = [...p.picked];
+  const yes = await confirmDialog({
+    icon: '🧬', title: `删掉这 ${ids.length} 项？`,
+    text: '只删这些重复的启动项，每组保留的那一条不动。删前会自动备份整份配置。',
+    okText: '删掉', danger: true,
+  });
+  if (!yes) return;
+  $('#btnDupGo').disabled = true;
+  let r;
+  try { r = await API.dupApply(ids); }
+  catch (err) { $('#btnDupGo').disabled = false; return toast('bad', '清理失败', (err && err.message) || ''); }
+  $('#btnDupGo').disabled = false;
+  if (!r || r.ok === false) return toast('bad', '清理失败', (r && r.msg) || '');
+  $('#dupOverlay').hidden = true;
+  dupPreview = null;
+  await refresh();
+  refreshClassifySnaps();
+  toast('ok', `已清理 ${r.removed} 个重复项`, '备份留在 data/backup（快照里能看到）');
 }
 
 async function restoreSnap(file) {
@@ -2018,7 +2092,7 @@ async function importScan() {
   // 先按顺序把槽位占好，再并发去提图标；结果写回各自的槽位 → 顺序与候选列表一致
   const slots = picked.map(it => ({
     id: uid(), name: it.name, icon: '🚀', type: 'app', path: it.path,
-    args: '', cwd: '', desc: it.source, elevate: false, console: false,
+    args: it.args || '', cwd: it.cwd || '', desc: it.source, elevate: false, console: false,
     favorite: false, useCount: 0, lastUsed: 0,
   }));
 
@@ -3535,6 +3609,27 @@ function bind() {
   $('#snapAllList').addEventListener('click', e => {
     const btn = e.target.closest('button[data-file]');
     if (btn) restoreSnap(btn.dataset.file);
+  });
+  // 清理重复项：主进程解析 .lnk 后按「目标 + 参数」分组，参数不同一律不算重复
+  $('#btnDupScan').addEventListener('click', openDupScan);
+  $('#btnDupAll').addEventListener('click', () => {
+    if (!dupPreview) return;
+    dupPreview.picked = new Set(dupPreview.groups.flatMap(g => g.dups.map(d => d.id)));
+    renderDupList();
+  });
+  $('#btnDupNone').addEventListener('click', () => {
+    if (!dupPreview) return;
+    dupPreview.picked.clear();
+    renderDupList();
+  });
+  $('#btnDupGo').addEventListener('click', doDupApply);
+  $('#dupList').addEventListener('click', e => {
+    const row = e.target.closest('.scan-item');
+    if (!row || !dupPreview) return;
+    const id = row.dataset.id;
+    if (dupPreview.picked.has(id)) dupPreview.picked.delete(id);
+    else dupPreview.picked.add(id);
+    renderDupList();
   });
 
   /* 「关于」的两个入口：设置页脚的按钮，和侧栏底部那条状态行。

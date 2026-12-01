@@ -57,6 +57,10 @@ contextBridge.exposeInMainWorld('ql', {
   classifyUndo: backupFile => ipcRenderer.invoke('ql:classify:undo', backupFile),
   classifyList: () => ipcRenderer.invoke('ql:classify:list'),
 
+  /* 去重 */
+  dupScan: () => ipcRenderer.invoke('ql:dup:scan'),
+  dupApply: ids => ipcRenderer.invoke('ql:dup:apply', ids),
+
   /* 桌面收纳 */
   stashInfo: () => ipcRenderer.invoke('ql:stash:info'),
   stashPick: () => ipcRenderer.invoke('ql:stash:pick'),
