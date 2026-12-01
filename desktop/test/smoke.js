@@ -1502,8 +1502,8 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     'btnReextractIcons', 'btnRestoreDefaults', 'btnPruneInvalid'];
   const lost = needIds.filter(id => !new RegExp(`id="${id}"`).test(htmlSrc));
   ok(lost.length === 0, '分区化之后所有控件 id 都还在（界面按 id 取值，不按 DOM 位置）', lost.join(',') || 'ok');
-  ok((htmlSrc.match(/<label class="trow">/g) || []).length === 9,
-    '9 个开关都是整行 <label>（热键/自启/发送到/悬停/动画/智能分类/桌面同步/同步所有文件/自动更新，点文字也能切，读屏能拿到名字）');
+  ok((htmlSrc.match(/<label class="trow">/g) || []).length === 10,
+    '10 个开关都是整行 <label>（热键/自启/发送到/悬停/动画/智能分类/桌面同步/同步所有文件/新图标收进收纳/自动更新，点文字也能切，读屏能拿到名字）');
 
   // 折叠逻辑只有一份实现：写 localStorage、切 class、同步 aria
   ok(/const SET_SEC_KEY = ['"]ql\.settings\.secs['"]/.test(appSrc)
@@ -3624,13 +3624,15 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '★ dryRun 只算不写盘，且返回逐项详情（渲染层勾选用）');
     ok(/Array\.isArray\(itemIds\)/.test(mainSrcC) && /keep\.has\(mv\.itemId\)/.test(mainSrcC),
       '★ 执行整理按 itemIds 过滤（只动勾选的项）');
-    ok(/ipcMain\.handle\('ql:classify:list'/.test(mainSrcC) && /startsWith\('classify-'\)/.test(mainSrcC),
-      '★ 主进程暴露整理快照列表 classify:list');
+    ok(/ipcMain\.handle\('ql:classify:list'/.test(mainSrcC)
+      && /\^\(classify\|stash\)-/.test(mainSrcC),
+      '★ 主进程暴露快照列表 classify:list（整理 + 收纳两类都列）');
     ok(/MAX_CONFIG_SNAPS/.test(mainSrcC) && /files\.slice\(MAX_CONFIG_SNAPS\)/.test(mainSrcC),
       '★ 配置快照（整理/收纳）最多保留 10 份，超出删最旧（v2.0.5）');
     ok(/ipcMain\.handle\('ql:classify:undo'/.test(mainSrcC)
-      && /startsWith\('classify-'\)/.test(mainSrcC),
-      '撤销只认 data/backup 下的 classify-* 文件，别的不放行');
+      && /\^\(classify\|stash\)-/.test(mainSrcC)
+      && /!p\.startsWith\(dir\)/.test(mainSrcC),
+      '恢复只认 data/backup 下的 classify-* / stash-*，且必须在备份目录里，别的不放行');
     ok(/ipcMain\.handle\('ql:bg:pick'/.test(mainSrcC) && /toJPEG\(85\)/.test(mainSrcC),
       '★ 主进程选背景图：nativeImage 缩放 + 转 JPEG dataURL（v2.0.6）');
 
@@ -3886,7 +3888,8 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       const runSrc = mainSrcC.slice(runAt, runAt + 2600);
       ok(runSrc.indexOf('writeConfigBackup(cfg') < runSrc.indexOf('stash.moveEntries('),
         '★ 先备份整份配置，再动文件（备份写不出来就不搬）');
-      ok(/ensureGroup\(cfg, 'stash', '桌面收纳'/.test(runSrc), '收进固定 id 的「桌面收纳」分组（不会被智能分类搬走）');
+      ok(/async function importStashed[\s\S]{0,400}ensureGroup\(cfg, 'stash', '桌面收纳'/.test(mainSrcC),
+        '收进固定 id 的「桌面收纳」分组（不会被智能分类搬走）');
       ok(/stashIds/.test(mainSrcC), '★ 记下这次收进来的 item id，还原时按 id 精确撤掉');
       ok(/sg\.items\.length === 0/.test(mainSrcC) && /groups\.splice\(i, 1\)/.test(mainSrcC),
         '还原后空掉的「桌面收纳」分组一并撤掉（不留下一个空壳）');
@@ -3898,6 +3901,59 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '设置面板两个按钮都接线了');
       ok(/function runStash[\s\S]{0,900}confirmDialog\(/.test(appSrcS), '★ 收纳前先弹确认框（别让人误点就把桌面清空）');
       ok(/function restoreStash[\s\S]{0,900}confirmDialog\(/.test(appSrcS), '还原前也先确认');
+
+      // —— v2.0.16：收纳进度 + 接管桌面 + 快照窗口 ——
+      // ① 逐项回调：搬 3 项就该收到 3 次，done 从 1 递增到总数
+      const fsP = memFs({
+        [P('C:', 'desk', 'a.txt')]: { data: 'A' },
+        [P('C:', 'desk', 'b.txt')]: { data: 'B' },
+        [P('C:', 'desk', 'c')]: { dir: true },
+      });
+      const ticks = [];
+      stash.moveEntries(P('C:', 'desk'), P('C:', 'stash'), ['a.txt', 'b.txt', 'c'], {
+        fs: fsP, onEach: (done, name, total) => ticks.push(`${done}/${total}:${name}`),
+      });
+      ok(ticks.length === 3 && ticks[0] === '1/3:a.txt' && ticks[2] === '3/3:c',
+        `★ 每搬完一项回调一次（实收 ${ticks.join(' ')}）—— 进度条靠它`);
+
+      // ② 接管桌面：开关默认关、只认桌面同步；开启后新图标进收纳而不是留在桌面
+      ok(store.defaultConfig().settings.desktopStashNew === false,
+        '★ 「新图标直接收进收纳」默认关（文件从桌面消失必须用户主动要）');
+      ok(/if \(cfg\.settings\.desktopStashNew\) \{[\s\S]{0,400}stashInto\(cfg, \{ desktop: dir, dir: sdir/.test(mainSrcC),
+        '★ 桌面同步 tick 里：开了这个开关就走 stashInto（搬进收纳 + 收进分组）');
+      const watchAt = mainSrcC.indexOf('async function desktopWatchTick');
+      const watchSrc = mainSrcC.slice(watchAt, watchAt + 2000);
+      ok(watchSrc.indexOf('desktopStashNew') < watchSrc.indexOf('importer.buildItems'),
+        '★ 判断排在原「只导入不搬」分支之前（否则文件已经被导入、桌面还留着）');
+      ok(/desktopStashNew: \$\('#sDesktopStashNew'\)\.checked/.test(appSrcS)
+        && (appSrcS.match(/desktopStashNew: \$\('#sDesktopStashNew'\)\.checked/g) || []).length >= 2,
+        '★ desktopStashNew 贯通 settingsFromDom 与 saveSettings');
+      ok(/\$\('#sDesktopStashNew'\)\.checked = !!s\.desktopStashNew/.test(appSrcS),
+        '打开设置时回填这个开关');
+      ok(/\$\('#sDesktopStashNew'\)\.disabled = !\$\('#sDesktopWatch'\)\.checked/.test(appSrcS),
+        '桌面同步关着时它置灰（没有同步就谈不上接管）');
+
+      // ③ 收纳进度：主进程推 ql:stash-progress，渲染层画条，preload 必须登记这个频道
+      ok(/ql:stash-progress/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8')),
+        '★ preload 的 EVENTS 登记了 ql:stash-progress（漏了渲染层一个字都收不到）');
+      ok(/API\.on\('ql:stash-progress'/.test(appSrcS) && /stashBar/.test(appSrcS),
+        '渲染层接进度并画条');
+      ok(/onEach: \(done, name, total\) => \{ if \(emit\) emit\(\{ phase: 'move'/.test(mainSrcC)
+        && /phase: 'restore'/.test(mainSrcC),
+        '搬与还原都推进度（不是只在收纳时推）');
+      ok(/function stashBusy[\s\S]{0,300}disabled = !!on/.test(appSrcS),
+        '★ 跑的时候按钮置灰（防止连点两次搬两遍）');
+
+      // ④ 快照：设置里只列 3 条，全部进独立窗口
+      ok(/const SNAP_PREVIEW = 3/.test(appSrcS) && /list\.slice\(0, SNAP_PREVIEW\)/.test(appSrcS),
+        '★ 设置里只显示最新 3 条快照（列表长了不把面板撑爆）');
+      ok(/function openSnapshots/.test(appSrcS) && /snapAllList/.test(appSrcS),
+        '「查看全部快照」独立窗口');
+      ok(/snap-more/.test(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8'))
+        && /snap-tag/.test(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8')),
+        '快照更多按钮与「整理/收纳」标签有样式');
+      ok(/kind: f\.startsWith\('stash-'\) \? 'stash' : 'classify'/.test(mainSrcC),
+        '★ 列表带回 kind，界面上能区分「整理」与「收纳」快照');
     }
 
     // —— v2.0.0：网站真实 favicon ——

@@ -1191,6 +1191,64 @@ async function finalizeImport(cfg, r, { groupId = null, emit = null } = {}) {
   return { added: singleIds.length, ids: singleIds, groupId: g.id, groupName: g.name };
 }
 
+/* ---------------------------------------------------- 桌面收纳（手动 / 桌面新增自动收）
+ * 两个入口共用这一段：设置里的「收纳…」，和「桌面新增图标自动收进收纳」。
+ * ★ 只搬不删、重名不覆盖、跨盘退回复制，具体规则在 lib/stash.js。 */
+
+/** 收纳目录：设置里指定的，否则用户主目录下的「桌面收纳」。 */
+function stashDirOf(cfg) {
+  // 探针用：临时桌面/收纳目录，绝不碰用户真实桌面（仅非打包态认这个环境变量）
+  if (!app.isPackaged && process.env.QL_STASH_DIR) return process.env.QL_STASH_DIR;
+  const custom = String((cfg && cfg.settings && cfg.settings.stashDir) || '').trim();
+  return custom || stash.defaultDir(app.getPath('home'));
+}
+
+function desktopDirOf() {
+  if (!app.isPackaged && process.env.QL_DESKTOP_DIR) return process.env.QL_DESKTOP_DIR;
+  return app.getPath('desktop');
+}
+
+/** 收纳进度（渲染层画进度条用）。窗口没了就什么都不做。 */
+function stashProgress(p) {
+  try { win?.webContents.send('ql:stash-progress', p); } catch { /* 窗口没了就算了 */ }
+}
+
+/** 把一批**已经在收纳目录里**的路径收进「桌面收纳」分组（提图标 + 落组 + 记 id）。 */
+async function importStashed(cfg, paths, emit) {
+  store.ensureGroup(cfg, 'stash', '桌面收纳', '🗂️', 5);
+  let added = 0;
+  try {
+    const built = await importer.buildItems({ paths, existing: cfg.groups.flatMap(g => g.items || []) });
+    if (built.items.length) {
+      // 只转提图标那半边进度：finalizeImport 自己也会发一个 done，
+      // 外层（收纳 / 还原）还要再发一次收尾，别让进度条收到两个 done。
+      const fin = await finalizeImport(cfg, built, {
+        groupId: 'stash',
+        emit: p => { if (emit && p.phase !== 'done') emit(p); },
+      });
+      added = fin.added || 0;
+      // 记下这次收进来的 item id，还原桌面时据此撤掉对应的启动项
+      cfg.settings.stashIds = (cfg.settings.stashIds || []).concat(fin.ids.map(x => x.id));
+      store.save(cfg);
+    }
+  } catch (e) {
+    // 搬成功了但落库失败：桌面已经干净了，别把这次操作说成"失败"
+    console.warn('[stash] 搬完了但导入启动项失败：', e.message);
+  }
+  return added;
+}
+
+/** 搬 + 收（一条路两处用）。 */
+async function stashInto(cfg, { desktop, dir, names, emit }) {
+  const r = stash.moveEntries(desktop, dir, names, {
+    fs,
+    onEach: (done, name, total) => { if (emit) emit({ phase: 'move', done, total, name }); },
+  });
+  let added = 0;
+  if (r.moved.length) added = await importStashed(cfg, r.moved.map(m => m.to), emit);
+  return { moved: r.moved.length, added, failed: r.failed };
+}
+
 /* ---------------------------------------------------- 桌面新增图标自动同步
  * 低频轮询（2.5s）读桌面目录、跟上次快照 diff，发现新增 → 过滤 → 走 finalizeImport 落库。
  * 只加新、不删（删除走「清理无效项」）；程序运行时才监控；首次开启把当前桌面记为基线（不导既有文件）。 */
@@ -1227,6 +1285,24 @@ async function desktopWatchTick(dir) {
   if (!paths.length) return;
 
   console.log('[desk] 发现新增 ' + paths.length + ' 项：' + added.join('、'));
+
+  // ① 接管桌面：新图标直接搬进收纳目录并收进「桌面收纳」分组（默认关）
+  if (cfg.settings.desktopStashNew) {
+    const sdir = stashDirOf(cfg);
+    try {
+      const names = paths.map(p => path.basename(p));
+      const r = await stashInto(cfg, { desktop: dir, dir: sdir, names, emit: null });
+      if (r.moved) {
+        console.log('[desk] 已收进收纳 ' + r.moved + ' 项 → ' + sdir
+          + (r.failed.length ? '，' + r.failed.length + ' 项没搬动' : ''));
+      }
+    } catch (e) {
+      console.warn('[desk] 收进收纳失败：', e.message);
+    }
+    try { win?.webContents.send('ql:config-changed'); } catch { /* noop */ }
+    return;
+  }
+
   try {
     const existing = cfg.groups.flatMap(g => g.items || []);
     const r = await importer.buildItems({ paths, existing });
@@ -1480,17 +1556,6 @@ function registerIpc() {
    *   ③ 先备份整份配置；还原时按这次记下的 item id 把启动项一并撤掉。
    * ★ 收纳目录不能放程序目录：卸载安装版会连 data\ 一起删，桌面图标就真丢了。
    */
-  const stashDirOf = cfg => {
-    // 探针用：临时桌面/收纳目录，绝不碰用户真实桌面（仅非打包态认这个环境变量）
-    if (!app.isPackaged && process.env.QL_STASH_DIR) return process.env.QL_STASH_DIR;
-    const custom = String((cfg.settings && cfg.settings.stashDir) || '').trim();
-    return custom || stash.defaultDir(app.getPath('home'));
-  };
-  const desktopDirOf = () => {
-    if (!app.isPackaged && process.env.QL_DESKTOP_DIR) return process.env.QL_DESKTOP_DIR;
-    return app.getPath('desktop');
-  };
-
   ipcMain.handle('ql:stash:info', () => {
     try {
       const cfg = store.load();
@@ -1534,35 +1599,22 @@ function registerIpc() {
       try { backup = writeConfigBackup(cfg, 'stash'); }
       catch (e) { return { ok: false, msg: '备份没写成，已放弃这次收纳：' + e.message }; }
 
-      const r = stash.moveEntries(desktop, dir, p.names, { fs });
-      if (!r.moved.length) {
+      stashProgress({ phase: 'move', done: 0, total: p.names.length });
+      const r = await stashInto(cfg, { desktop, dir, names: p.names, emit: stashProgress });
+      if (!r.moved) {
+        stashProgress({ phase: 'done', done: 0, total: 0 });
         return { ok: false, msg: '一个都没搬成功：' + ((r.failed[0] && r.failed[0].reason) || '未知原因'), dir, failed: r.failed };
       }
 
-      // 收进「桌面收纳」分组（固定 id：既不会被智能分类搬走，也不会跟默认组撞名）
-      store.ensureGroup(cfg, 'stash', '桌面收纳', '🗂️', 5);
-      let added = 0;
-      try {
-        const built = await importer.buildItems({ paths: r.moved.map(m => m.to), existing: cfg.groups.flatMap(g => g.items || []) });
-        if (built.items.length) {
-          const fin = await finalizeImport(cfg, built, { groupId: 'stash' });
-          added = fin.added || 0;
-          // 记下这次收进来的 item id，还原桌面时据此撤掉对应的启动项
-          cfg.settings.stashIds = (cfg.settings.stashIds || []).concat(fin.ids.map(x => x.id));
-          store.save(cfg);
-        }
-      } catch (e) {
-        // 搬成功了但落库失败：桌面已经干净了，别把这次操作说成"失败"，只提示少了哪些
-        console.warn('[stash] 收纳成功但导入启动项失败：', e.message);
-      }
-
+      stashProgress({ phase: 'done', done: r.moved, total: r.moved });
       buildTray();
       try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
       return {
-        ok: true, moved: r.moved.length, added, failed: r.failed, dir, backup,
+        ok: true, moved: r.moved, added: r.added, failed: r.failed, dir, backup,
         skipped: p.skipped.length,
       };
     } catch (e) {
+      stashProgress({ phase: 'done', done: 0, total: 0 });
       return { ok: false, msg: e.message };
     }
   });
@@ -1573,7 +1625,12 @@ function registerIpc() {
       const dir = stashDirOf(cfg);
       const desktop = desktopDirOf();
       const names = stash.listEntries(dir, fs);
-      const r = stash.moveEntries(dir, desktop, names, { fs });
+      stashProgress({ phase: 'restore', done: 0, total: names.length });
+      const r = stash.moveEntries(dir, desktop, names, {
+        fs,
+        onEach: (done, name, total) => stashProgress({ phase: 'restore', done, total, name }),
+      });
+      stashProgress({ phase: 'done', done: r.moved.length, total: r.moved.length });
 
       // 撤掉这次收纳收进来的启动项（按 id，精确；用户后来自己整理过也不会误删别的）
       const ids = new Set(Array.isArray(cfg.settings.stashIds) ? cfg.settings.stashIds : []);
@@ -1652,11 +1709,12 @@ function registerIpc() {
     return { ok: true, moved: moves.length, byGroup: groupCounts(moves), backupFile };
   });
 
-  /* 撤销一键整理：把备份的整份配置写回去。只认 data/backup 下的 classify-* 文件。 */
+  /* 撤销/恢复快照：把备份的整份配置写回去。
+     只认 data/backup 下的 classify-*（智能整理）与 stash-*（桌面收纳）两类文件。 */
   ipcMain.handle('ql:classify:undo', (_e, backupFile) => {
     const dir = path.join(dataLocation.dir, 'backup');
     const p = String(backupFile || '');
-    if (!p.startsWith(dir) || !path.basename(p).startsWith('classify-')) {
+    if (!p.startsWith(dir) || !/^(classify|stash)-/.test(path.basename(p))) {
       return { ok: false, msg: '备份文件不合法' };
     }
     try {
@@ -1671,18 +1729,19 @@ function registerIpc() {
     }
   });
 
-  /* 列出整理快照（data/backup/classify-*.json），供设置面板「整理快照」恢复用。 */
+  /* 列出配置快照（data/backup/classify-*.json 与 stash-*.json），供设置面板「快照」恢复用。
+     kind 只是给界面打个标签（整理 / 收纳），恢复走同一条路。 */
   ipcMain.handle('ql:classify:list', () => {
     const dir = path.join(dataLocation.dir, 'backup');
     let list = [];
     try {
       list = fs.readdirSync(dir)
-        .filter(f => f.startsWith('classify-') && f.endsWith('.json'))
+        .filter(f => /^(classify|stash)-/.test(f) && f.endsWith('.json'))
         .map(f => {
           const file = path.join(dir, f);
           let mtime = 0, size = 0;
           try { const st = fs.statSync(file); mtime = st.mtimeMs; size = st.size; } catch { /* noop */ }
-          return { file, name: f, mtime, size };
+          return { file, name: f, mtime, size, kind: f.startsWith('stash-') ? 'stash' : 'classify' };
         })
         .sort((a, b) => b.mtime - a.mtime);
     } catch { /* 目录还不存在 = 没快照 */ }

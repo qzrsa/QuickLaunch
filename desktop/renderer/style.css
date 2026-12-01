@@ -776,6 +776,25 @@ body.edit-mode .content { padding-bottom: 108px; }
 .snap-item .snap-size { font-size: 11px; color: var(--text-3); }
 .snap-item .btn { flex: none; }
 .snap-empty { padding: 6px 2px; font-size: 11.5px; color: var(--text-3); }
+.snap-more { margin-top: 8px; width: 100%; }
+.snap-tag {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .02em; padding: 1px 6px;
+  border-radius: 999px; color: var(--text-3); background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+.snap-tag.stash { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* 桌面收纳进度条：就长在那一行下面，不弹窗、不挡视线 */
+.stash-prog { display: grid; gap: 6px; padding: 0 0 12px; }
+.stash-bar {
+  height: 4px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--text-3) 22%, transparent);
+}
+.stash-bar > i {
+  display: block; height: 100%; width: 0; border-radius: 999px;
+  background: var(--accent); transition: width .18s ease;
+}
+.stash-prog-txt { font-size: 11.5px; color: var(--text-3); }
 
 /* 有未保存的改动：放在页脚「关于」右边，滚到哪儿都看得见 */
 .set-dirty { font-size: 11.5px; font-weight: 600; color: var(--warn); }

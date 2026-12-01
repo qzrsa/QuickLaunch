@@ -198,6 +198,9 @@ function defaultConfig() {
       // 桌面同步的过滤：false（默认）= 只认 .lnk/.url/.exe 等快捷方式与程序、
       //   跳过隐藏/临时文件；true = 不过滤，桌面任何新增文件（含 desktop.ini/Thumbs.db/临时）都收。
       desktopWatchAll: false,
+      // 接管桌面：桌面新增的图标不留在桌面上，直接搬进收纳目录并收进「桌面收纳」分组。
+      // 默认关 —— 文件从桌面"消失"这件事必须用户主动要，不能默认干。
+      desktopStashNew: false,
       // 桌面收纳目录：把桌面图标整批挪到哪儿。空 = 主目录下的「桌面收纳」（首次收纳时算出来存进来）。
       // ★ 不放程序目录：卸载安装版会连 data\ 一起删，桌面图标就真丢了。
       stashDir: '',

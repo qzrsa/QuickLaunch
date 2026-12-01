@@ -416,6 +416,10 @@
               <span class="trow-txt"><span class="trow-t">同步所有文件</span><span class="trow-d">默认只收 .lnk / .url / .exe 等快捷方式与程序、跳过隐藏/临时文件；打开后桌面任何新增文件（含 desktop.ini、临时文件）都收</span></span>
               <input type="checkbox" id="sDesktopWatchAll"><span class="track"></span>
             </label>
+            <label class="trow">
+              <span class="trow-txt"><span class="trow-t">新图标直接收进收纳</span><span class="trow-d">桌面上一出现图标就自动搬进「桌面收纳」文件夹并加进启动项——桌面从此一直是空的。★ 关着的时候只同步、不动文件</span></span>
+              <input type="checkbox" id="sDesktopStashNew"><span class="track"></span>
+            </label>
             <div class="act-row">
               <div class="act-txt">
                 <div class="act-t">桌面收纳</div>
@@ -425,6 +429,10 @@
                 <button class="btn sm" id="btnStashRun">收纳…</button>
                 <button class="btn sm" id="btnStashRestore">还原</button>
               </div>
+            </div>
+            <div class="stash-prog" id="stashProg" hidden>
+              <div class="stash-bar"><i id="stashBar"></i></div>
+              <div class="stash-prog-txt" id="stashProgTxt">正在搬…</div>
             </div>
             <div class="act-row">
               <div class="act-txt">
@@ -441,8 +449,9 @@
               <button class="btn sm" id="btnClassifyAll">整理…</button>
             </div>
             <div class="snap-box">
-              <div class="snap-head">整理快照<span class="muted-note">（整理前自动备份，可随时恢复）</span></div>
+              <div class="snap-head">配置快照<span class="muted-note">（整理 / 收纳前自动备份，可随时恢复）</span></div>
               <div id="classifySnapList" class="snap-list"></div>
+              <button class="btn sm snap-more" id="btnSnapAll" hidden>查看全部快照…</button>
             </div>
             <div class="act-row">
               <div class="act-txt">
@@ -615,6 +624,29 @@
       <div class="spacer"></div>
       <button class="btn sm" data-close>取消</button>
       <button class="btn primary sm" id="btnClassifyGo">开始整理</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 全部配置快照 ===================== -->
+<div class="overlay" id="snapOverlay" hidden>
+  <div class="modal wide">
+    <div class="modal-head">
+      <div class="mh-ic">🕗</div>
+      <div>
+        <h2>配置快照</h2>
+        <p id="snapSub">整理与收纳前都会自动留一份，最多保留 10 份</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="x-btn" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="scan-list" id="snapAllList"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="muted-note" id="snapCount"></span>
+      <div class="spacer"></div>
+      <button class="btn sm" data-close>关闭</button>
     </div>
   </div>
 </div>

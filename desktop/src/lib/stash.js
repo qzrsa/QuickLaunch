@@ -93,10 +93,14 @@ function moveOne(src, dst, fs) {
 
 /**
  * 把 fromDir 里指定的名字搬到 toDir。
+ * @param {object} [opts]
+ * @param {object} [opts.fs]      注入的 fs（smoke 用假实现）
+ * @param {(i:number,name:string,total:number)=>void} [opts.onEach]  每搬完一项回调一次（进度条用）
  * @returns {{ moved: {name:string,to:string}[], failed: {name:string,reason:string}[], toDir:string }}
  */
 function moveEntries(fromDir, toDir, names, opts = {}) {
   const fs = opts.fs || require('fs');
+  const onEach = typeof opts.onEach === 'function' ? opts.onEach : null;
   const out = { moved: [], failed: [], toDir };
   const list = (names || []).filter(Boolean);
   if (!list.length) return out;
@@ -105,7 +109,8 @@ function moveEntries(fromDir, toDir, names, opts = {}) {
     for (const name of list) out.failed.push({ name, reason: (e && e.message) || String(e) });
     return out;
   }
-  for (const name of list) {
+  for (let i = 0; i < list.length; i++) {
+    const name = list[i];
     const src = path.join(fromDir, name);
     const target = uniqueIn(toDir, name, fs);
     const dst = path.join(toDir, target);
@@ -115,6 +120,7 @@ function moveEntries(fromDir, toDir, names, opts = {}) {
     } catch (e) {
       out.failed.push({ name, reason: (e && e.message) || String(e) });
     }
+    if (onEach) { try { onEach(i + 1, name, list.length); } catch { /* 进度回调出错不影响搬家 */ } }
   }
   return out;
 }

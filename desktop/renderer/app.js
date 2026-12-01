@@ -1846,7 +1846,28 @@ async function undoClassify(backupFile) {
   }
 }
 
-/** 整理快照：列出 data/backup/classify-*.json，可随时恢复。 */
+/** 一条快照行（设置里与「全部快照」窗口共用同一份渲染，避免两处漂移）。 */
+function snapRow(s) {
+  const t = new Date(s.mtime);
+  const p2 = n => String(n).padStart(2, '0');
+  const time = `${t.getFullYear()}-${p2(t.getMonth() + 1)}-${p2(t.getDate())} ${p2(t.getHours())}:${p2(t.getMinutes())}:${p2(t.getSeconds())}`;
+  const size = s.size > 1024 ? (s.size / 1024).toFixed(0) + ' KB' : s.size + ' B';
+  const tag = s.kind === 'stash'
+    ? '<span class="snap-tag stash">收纳</span>'
+    : '<span class="snap-tag">整理</span>';
+  return `<div class="snap-item">
+      ${tag}
+      <span class="snap-time">${time}</span>
+      <span class="snap-size">${size}</span>
+      <div class="spacer"></div>
+      <button class="btn sm" data-file="${esc(s.file)}">恢复</button>
+    </div>`;
+}
+
+/** 配置快照：设置里只列最新 3 条，更多的进「全部快照」窗口。
+ *  数量上限是 10（主进程按 tag 各留 10 份），全列在设置里会把面板撑得很长。 */
+const SNAP_PREVIEW = 3;
+
 async function refreshClassifySnaps() {
   const box = $('#classifySnapList');
   if (!box) return;
@@ -1854,22 +1875,36 @@ async function refreshClassifySnaps() {
   try { r = await API.classifyList(); }
   catch { box.innerHTML = '<div class="snap-empty">读不到快照列表</div>'; return; }
   const list = (r && r.list) || [];
+  state.snaps = list;
+  const more = $('#btnSnapAll');
   if (!list.length) {
-    box.innerHTML = '<div class="snap-empty">还没有快照 —— 跑一次「整理」就会自动留一份</div>';
+    box.innerHTML = '<div class="snap-empty">还没有快照 —— 跑一次「整理」或「收纳」就会自动留一份</div>';
+    if (more) more.hidden = true;
     return;
   }
-  box.innerHTML = list.map(s => {
-    const t = new Date(s.mtime);
-    const p2 = n => String(n).padStart(2, '0');
-    const time = `${t.getFullYear()}-${p2(t.getMonth() + 1)}-${p2(t.getDate())} ${p2(t.getHours())}:${p2(t.getMinutes())}:${p2(t.getSeconds())}`;
-    const size = s.size > 1024 ? (s.size / 1024).toFixed(0) + ' KB' : s.size + ' B';
-    return `<div class="snap-item">
-      <span class="snap-time">${time}</span>
-      <span class="snap-size">${size}</span>
-      <div class="spacer"></div>
-      <button class="btn sm" data-file="${esc(s.file)}">恢复</button>
-    </div>`;
-  }).join('');
+  box.innerHTML = list.slice(0, SNAP_PREVIEW).map(snapRow).join('');
+  if (more) {
+    more.hidden = list.length <= SNAP_PREVIEW;
+    more.textContent = `查看全部 ${list.length} 份快照…`;
+  }
+}
+
+/** 「全部快照」窗口：完整的列表（可滚动），恢复走的是同一条路。 */
+async function openSnapshots() {
+  const box = $('#snapAllList');
+  if (!box) return;
+  let list = state.snaps;
+  if (!Array.isArray(list)) {
+    const r = await API.classifyList().catch(() => null);
+    list = (r && r.list) || [];
+    state.snaps = list;
+  }
+  box.innerHTML = list.length
+    ? list.map(snapRow).join('')
+    : '<div class="snap-empty">还没有快照</div>';
+  $('#snapCount').textContent = `共 ${list.length} 份 · 最多保留 10 份（按类型各 10 份）`;
+  $('#snapSub').textContent = '整理与收纳前都会自动留一份，最多保留 10 份';
+  $('#snapOverlay').hidden = false;
 }
 
 async function restoreSnap(file) {
@@ -1884,7 +1919,9 @@ async function restoreSnap(file) {
   catch (err) { return toast('bad', '恢复失败', (err && err.message) || ''); }
   if (!r.ok) return toast('bad', '恢复失败', r.msg || '');
   toast('ok', '已恢复快照');
+  await refresh();
   refreshClassifySnaps();
+  if (!$('#snapOverlay').hidden) openSnapshots();   // 窗口开着就顺手刷新列表
 }
 
 /* ------------------------------------------------------------ 扫描 */
@@ -2267,6 +2304,7 @@ function settingsFromDom() {
     smartClassify: $('#sSmartClassify').checked,
     desktopWatch: $('#sDesktopWatch').checked,
     desktopWatchAll: $('#sDesktopWatchAll').checked,
+    desktopStashNew: $('#sDesktopStashNew').checked,
     closeAction: $('#sCloseAction').value,
     trayQuick: $('#sTrayQuick').value,
     hoverActions: $('#sHoverActs').checked,
@@ -2336,7 +2374,9 @@ async function openSettings() {
   $('#sSmartClassify').checked = s.smartClassify !== false;
   $('#sDesktopWatch').checked = !!s.desktopWatch;
   $('#sDesktopWatchAll').checked = !!s.desktopWatchAll;
+  $('#sDesktopStashNew').checked = !!s.desktopStashNew;
   $('#sDesktopWatchAll').disabled = !$('#sDesktopWatch').checked;
+  $('#sDesktopStashNew').disabled = !$('#sDesktopWatch').checked;
   $('#sCloseAction').value = s.closeAction || 'tray';
   $('#sTrayQuick').value = s.trayQuick || 'top';
   $('#sHoverActs').checked = !!s.hoverActions;
@@ -2724,6 +2764,18 @@ async function refreshStashInfo() {
     : `目录：${r.dir}　·　桌面已经干净了`;
 }
 
+/** 收纳/还原期间：按钮置灰 + 进度条就位（做完由主进程的 done 事件恢复）。 */
+function stashBusy(on) {
+  ['btnStashRun', 'btnStashRestore', 'btnStashPick'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !!on;
+  });
+  if (!on) return;
+  if ($('#stashProg')) $('#stashProg').hidden = false;
+  if ($('#stashBar')) $('#stashBar').style.width = '0';
+  if ($('#stashProgTxt')) $('#stashProgTxt').textContent = '准备中…';
+}
+
 async function runStash() {
   const info = state.stash && state.stash.ok ? state.stash : await API.stashInfo();
   if (!info || info.ok === false) return toast('bad', '读取桌面失败', (info && info.msg) || '');
@@ -2739,8 +2791,15 @@ async function runStash() {
   });
   if (!yes) return;
 
-  const r = await API.stashRun();
-  if (!r || r.ok === false) return toast('bad', '收纳失败', (r && r.msg) || '');
+  stashBusy(true);
+  let r;
+  try { r = await API.stashRun(); }
+  catch (err) { stashBusy(false); if ($('#stashProg')) $('#stashProg').hidden = true; return toast('bad', '收纳失败', (err && err.message) || ''); }
+  if (!r || r.ok === false) {
+    stashBusy(false);
+    if ($('#stashProg')) $('#stashProg').hidden = true;
+    return toast('bad', '收纳失败', (r && r.msg) || '');
+  }
   await refresh();
   refreshStashInfo();
   const tail = r.failed && r.failed.length ? `，${r.failed.length} 项没搬动` : '';
@@ -2761,8 +2820,15 @@ async function restoreStash() {
   });
   if (!yes) return;
 
-  const r = await API.stashRestore();
-  if (!r || r.ok === false) return toast('bad', '还原失败', (r && r.msg) || '');
+  stashBusy(true);
+  let r;
+  try { r = await API.stashRestore(); }
+  catch (err) { stashBusy(false); if ($('#stashProg')) $('#stashProg').hidden = true; return toast('bad', '还原失败', (err && err.message) || ''); }
+  if (!r || r.ok === false) {
+    stashBusy(false);
+    if ($('#stashProg')) $('#stashProg').hidden = true;
+    return toast('bad', '还原失败', (r && r.msg) || '');
+  }
   await refresh();
   refreshStashInfo();
   toast('ok', `已搬回 ${r.moved} 项`, `撤掉 ${r.removed} 个启动项`);
@@ -2790,6 +2856,7 @@ async function saveSettings() {
     smartClassify: $('#sSmartClassify').checked,
     desktopWatch: $('#sDesktopWatch').checked,
     desktopWatchAll: $('#sDesktopWatchAll').checked,
+    desktopStashNew: $('#sDesktopStashNew').checked,
     closeAction: $('#sCloseAction').value,
     trayQuick: $('#sTrayQuick').value,
     hoverActions: $('#sHoverActs').checked,
@@ -3397,9 +3464,12 @@ function bind() {
     if (on) document.documentElement.removeAttribute('data-anim');
     else document.documentElement.setAttribute('data-anim', 'off');
   });
-  // 桌面自动同步：总开关关掉时，「同步所有文件」也跟着置灰（值保留，保存时仍按勾选写盘）
+  // 桌面自动同步：总开关关掉时，「同步所有文件」「新图标直接收进收纳」一起置灰
+  // （值保留，保存时仍按勾选写盘）
   $('#sDesktopWatch').addEventListener('change', () => {
-    $('#sDesktopWatchAll').disabled = !$('#sDesktopWatch').checked;
+    const on = $('#sDesktopWatch').checked;
+    $('#sDesktopWatchAll').disabled = !on;
+    $('#sDesktopStashNew').disabled = !on;
   });
   // 个性化：选背景图（主进程选图 + 压缩 → dataURL，暂存草稿，保存才写盘）
   $('#btnBgPick').addEventListener('click', async () => {
@@ -3456,8 +3526,13 @@ function bind() {
     renderClassifyPreview();
   });
   $('#btnClassifyGo').addEventListener('click', doClassifyGo);
-  // 整理快照列表：点「恢复」回到那一次整理前
+  // 配置快照：设置里只显示最新几条，「查看全部」单独开窗口（列表长了不把设置面板撑爆）
   $('#classifySnapList').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-file]');
+    if (btn) restoreSnap(btn.dataset.file);
+  });
+  $('#btnSnapAll').addEventListener('click', openSnapshots);
+  $('#snapAllList').addEventListener('click', e => {
     const btn = e.target.closest('button[data-file]');
     if (btn) restoreSnap(btn.dataset.file);
   });
@@ -3567,6 +3642,34 @@ function bind() {
   API.on('ql:import-progress', p => {
     if (!p || !state.importingDrop) return;
     setDropProgress(p.phase || 'icons', p.done || 0, p.total || 0);
+  });
+
+  /* 桌面收纳进度：搬文件 / 提图标 / 还原，都画在设置里那一行的进度条上。
+     不弹窗 —— 收纳是"点完就等"的动作，弹个盖住界面的窗只会挡着人看进度。 */
+  API.on('ql:stash-progress', p => {
+    const box = $('#stashProg');
+    if (!box) return;
+    if (!p || p.phase === 'done') {
+      const bar = $('#stashBar');
+      if (bar) bar.style.width = '100%';
+      const txt = $('#stashProgTxt');
+      if (txt) txt.textContent = '完成';
+      setTimeout(() => {
+        if ($('#stashProg')) $('#stashProg').hidden = true;
+        if ($('#stashBar')) $('#stashBar').style.width = '0';
+        stashBusy(false);
+      }, 700);
+      return;
+    }
+    box.hidden = false;
+    const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    if ($('#stashBar')) $('#stashBar').style.width = pct + '%';
+    const label = p.phase === 'restore' ? '正在搬回桌面'
+      : (p.phase === 'icons' ? '正在提取图标' : '正在搬进收纳');
+    if ($('#stashProgTxt')) {
+      $('#stashProgTxt').textContent = `${label} ${p.done || 0}/${p.total || 0} · ${pct}%`
+        + (p.name ? `　${p.name}` : '');
+    }
   });
   API.on('ql:settings-changed', p => {
     if (!p) return;
@@ -3688,6 +3791,16 @@ function bind() {
     const r = await API.probeShot('shot-stash.png');
     console.log('[stash-probe] 截图 =', r && r.ok ? 'ok' : ('失败 ' + (r && r.msg)));
 
+    // 新开关（接管桌面）与进度条元素都得在
+    const sw = $('#sDesktopStashNew');
+    console.log('[stash-probe] 新开关存在 =', !!sw, '| 默认勾选 =', sw && sw.checked,
+      '| 桌面同步关着时置灰 =', sw && sw.disabled,
+      '| 进度条在 =', !!$('#stashProg'), '| 初始隐藏 =', !!($('#stashProg') && $('#stashProg').hidden));
+
+    // 进度事件全收下来（搬 → 提图标 → done），证明进度真的在推
+    const prog = [];
+    API.on('ql:stash-progress', p => { if (p) prog.push(`${p.phase}:${p.done}/${p.total}`); });
+
     // —— 端到端往返（跑在主进程造的假桌面上，不碰真实桌面）——
     const before = await API.stashInfo();
     console.log('[stash-probe] 计划 =', before.count, '项：', (before.names || []).join('、'));
@@ -3696,6 +3809,9 @@ function bind() {
       ok: run.ok, moved: run.moved, added: run.added, dir: run.dir,
       failed: (run.failed || []).length, msg: run.msg || '',
     }));
+    console.log('[stash-probe] 进度事件 =', prog.join(' '));
+    console.log('[stash-probe] 进度覆盖搬运与提图标 =',
+      prog.some(x => x.startsWith('move:')) && prog.some(x => x.startsWith('icons:')) && prog.some(x => x.startsWith('done:')));
     const mid = await API.stashInfo();
     console.log('[stash-probe] 收纳后：桌面剩', mid.count, '| 收纳目录有', mid.inStash);
     const cfg1 = await API.getConfig();
@@ -3708,6 +3824,22 @@ function bind() {
     const cfg2 = await API.getConfig();
     const g2 = (cfg2.groups || []).find(x => x.id === 'stash');
     console.log('[stash-probe] 还原后：桌面', after.count, '| 收纳目录', after.inStash, '| 分组项', g2 ? (g2.items || []).length : 0);
+
+    // —— 快照：设置里只显示 3 条，全部进独立窗口 ——
+    await refreshClassifySnaps();
+    const more = $('#btnSnapAll');
+    const preview = $('#classifySnapList').querySelectorAll('.snap-item').length;
+    console.log('[stash-probe] 快照预览条数 =', preview, '(应 ≤3)',
+      '| 查看全部可见 =', !!(more && !more.hidden), '| 文案 =', JSON.stringify(more && more.textContent));
+    await openSnapshots();
+    const all = $('#snapAllList').querySelectorAll('.snap-item').length;
+    console.log('[stash-probe] 全部快照窗口条数 =', all,
+      '| 窗口打开 =', !$('#snapOverlay').hidden,
+      '| 有「收纳」标签 =', !!$('#snapAllList').querySelector('.snap-tag.stash'));
+    const rs = await API.probeShot('shot-snap.png');
+    console.log('[stash-probe] 快照窗口截图 =', rs && rs.ok ? 'ok' : '失败');
+    $('#snapOverlay').hidden = true;
+
     console.log('[stash-probe] 判定 =',
       run.ok && run.moved === before.count && back.ok && after.count === before.count && after.inStash === 0
         && (!g2 || (g2.items || []).length === 0) ? '通过' : '★ 有问题');
