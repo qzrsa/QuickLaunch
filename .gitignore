@@ -2,6 +2,7 @@
 node_modules/
 desktop/node_modules/
 desktop/.tmpdata/
+desktop/.tmpdata-smoke/
 desktop/.tmpdata-run.log
 desktop/.dbg.log
 desktop/.hotkey.log

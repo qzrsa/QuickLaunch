@@ -3559,15 +3559,76 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
 
     // —— 系统工具只靠路径，不靠关键词（v2.0.1）：第三方监控/清理/投屏工具是「软件」 ——
     ok(!builtin.rules.some(r => r.group === '系统工具'), '★ 内置表不再有「系统工具」关键词组（cleaner/monitor/scrcpy 已删）');
-    ok(cls.classifyItem({ type: 'app', path: 'C:\\Users\\QZRS\\Desktop\\Process Monitor 4.0.exe' }, builtin).name === '软件', 'Process Monitor → 软件（不是系统工具）');
-    ok(cls.classifyItem({ type: 'app', path: 'D:\\233\\GitHub\\LiteMonitor_v1.3.0-win-x64\\LiteMonitor.exe' }, builtin).name === '软件', 'LiteMonitor → 软件（不是系统工具）');
-    ok(cls.classifyItem({ type: 'app', path: 'D:\\233\\GitHub\\QtScrcpy-win-x64\\QtScrcpy.exe' }, builtin).name === '软件', 'QtScrcpy → 软件（不是系统工具）');
-    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\TrafficMonitor\\TrafficMonitor.exe' }, builtin).name === '软件', 'TrafficMonitor → 软件（不是系统工具）');
+    ok(cls.classifyItem({ type: 'app', path: 'C:\\Users\\QZRS\\Desktop\\Process Monitor 4.0.exe' }, builtin).name === '工具', '★ Process Monitor → 工具（第三方小工具，仍不是系统工具）');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\233\\GitHub\\LiteMonitor_v1.3.0-win-x64\\LiteMonitor.exe' }, builtin).name === '软件', 'LiteMonitor → 软件（表里没有它，不硬猜）');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\233\\GitHub\\QtScrcpy-win-x64\\QtScrcpy.exe' }, builtin).name === '工具', '★ QtScrcpy → 工具（投屏工具，仍不是系统工具）');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\TrafficMonitor\\TrafficMonitor.exe' }, builtin).name === '工具', '★ TrafficMonitor → 工具（网速监控，仍不是系统工具）');
     ok(cls.classifyItem({ type: 'app', path: 'C:\\Windows\\System32\\taskmgr.exe' }, builtin).name === '系统工具', '★ taskmgr（System32）仍是系统工具');
     ok(cls.classifyItem({ type: 'app', path: 'C:\\Windows\\System32\\regedit.exe' }, builtin).name === '系统工具', '★ regedit（System32）仍是系统工具');
 
-    // —— 拿不准一律不猜（落桶） ——
-    ok(cls.classifyItem(null, builtin) === null, 'null 项 → 不猜');
+    // —— v2.0.19：Windows 开始菜单的系统文件夹 → 系统工具 ——
+    // 这些项是 .lnk：path 指向 Start Menu（不是 System32），basename 又是
+    // 「Calculator.lnk」「Task Manager.lnk」（不是 calc.exe / taskmgr.exe）→ 前两条路径规则都认不到，
+    // 几十个 Windows 自带工具被一键整理成「软件」（本机实测 48 个）。
+    const SM = n => `C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\${n}`;
+    ok(cls.classifyItem({ type: 'app', path: SM('Accessories\\Calculator.lnk') }, builtin).name === '系统工具',
+      '★ 附件里的 Calculator.lnk → 系统工具');
+    ok(cls.classifyItem({ type: 'app', path: SM('System Tools\\Task Manager.lnk') }, builtin).name === '系统工具',
+      '★ 系统工具文件夹里的 Task Manager.lnk → 系统工具');
+    ok(cls.classifyItem({ type: 'app', path: SM('Administrative Tools\\Event Viewer.lnk') }, builtin).name === '系统工具',
+      '管理工具里的 Event Viewer → 系统工具');
+    ok(cls.classifyItem({ type: 'app', path: SM('Accessories\\System Tools\\Character Map.lnk') }, builtin).name === '系统工具',
+      '★ 嵌套一层（附件\\系统工具）也认');
+    ok(cls.classifyItem({ type: 'app', path: SM('Accessibility\\Narrator.lnk') }, builtin).name === '系统工具', '轻松使用 → 系统工具');
+    ok(cls.classifyItem({ type: 'app', path: SM('Windows PowerShell\\Windows PowerShell.lnk') }, builtin).name === '系统工具', 'Windows PowerShell 文件夹 → 系统工具');
+    ok(cls.classifyItem({ type: 'app', path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\我的软件\\工具集.lnk' }, builtin).name === '软件',
+      '★ 自己的开始菜单文件夹不误判（只认 Windows 那几个固定文件夹名）');
+    ok(cls.SYS_MENU_DIR instanceof RegExp, 'SYS_MENU_DIR 是**路径**规则（系统工具永不设关键词）');
+
+    // —— v2.0.19：新增「工具」分组（第三方实用工具）+ 照用户真实软件补的词 ——
+    ok(builtin.rules.some(r => r.group === '工具'), '★ 内置表新增「工具」分组（解压/监控/输入法/驱动/投屏/远程/网络）');
+    const tool = p => cls.classifyItem({ type: 'app', path: p }, builtin).name;
+    ok(tool('C:\\Program Files\\7-Zip\\7zFM.exe') === '工具', '7-Zip → 工具');
+    ok(tool('D:\\Program Files\\Bandizip\\Bandizip.exe') === '工具', 'Bandizip → 工具');
+    ok(tool('D:\\Program Files\\WizTree\\WizTree64.exe') === '工具', 'WizTree → 工具');
+    ok(tool('C:\\Program Files\\Everything\\Everything.exe') === '工具', '★ Everything → 工具（用 \\everything\\ 目录边界，怕被当子串）');
+    ok(tool('D:\\Program Files\\Rime\\weasel-0.17.4\\WeaselServer.exe') === '工具', '★ 小狼毫（Rime/weasel）→ 工具');
+    ok(tool('C:\\Program Files\\Huorong\\Sysdiag\\bin\\HipsMain.exe') === '工具', '火绒 → 工具');
+    ok(tool('D:\\Program Files\\Clash Verge\\clash-verge.exe') === '工具', 'Clash → 工具');
+    ok(tool('C:\\Program Files\\Moonlight Game Streaming\\Moonlight.exe') === '工具', 'Moonlight 串流 → 工具');
+    ok(tool('D:\\Program Files\\AdGuard\\Adguard.Launcher.exe') === '工具', 'AdGuard → 工具');
+    ok(tool('D:\\Program Files (x86)\\ASUS\\ArmouryDevice\\asus_framework.exe') === '工具', 'ASUS 外设驱动 → 工具');
+    ok(tool('C:\\Program Files\\Custom\\EverythingElse\\premier.exe') === '软件', '★ EverythingElse 不命中（目录边界，不是子串）');
+
+    // 其余分组按用户真实软件补词（都是泛化特征词，不写死版本号/项目名）
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\HRSoftstore\\Install\\kugouyinyue\\KuGou.exe' }, builtin).name === '媒体', '酷狗音乐 → 媒体');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\IQIYI Video\\LStyle\\QyClient.exe' }, builtin).name === '媒体', '爱奇艺 → 媒体');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe' }, builtin).name === '媒体', '★ obs-studio（带连字符）也能命中 → 媒体');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\bililive\\livehime\\livehime.exe' }, builtin).name === '媒体', 'B 站直播姬 → 媒体');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\Netease\\BaoMiHua\\BaoMiHua.exe' }, builtin).name === '媒体', '网易爆米花 → 媒体');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files (x86)\\Filmora\\Wondershare Filmora X.exe' }, builtin).name === '媒体', '万兴神剪手 → 媒体');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\123pan\\123pan.exe' }, builtin).name === '下载', '123 云盘 → 下载');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files (x86)\\mCloud\\mCloud.exe' }, builtin).name === '下载', '移动云盘 → 下载');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\VidJuice\\VidJuice UniTube\\VidJuice UniTube.exe' }, builtin).name === '下载', 'VidJuice → 下载');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\Rockstar Games\\Launcher\\LauncherPatcher.exe' }, builtin).name === '游戏', 'Rockstar 启动器 → 游戏');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files (x86)\\LDPlayer9\\dnplayer.exe' }, builtin).name === '游戏', '雷电模拟器 → 游戏');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files (x86)\\Qingfeng\\HeyboxDesktop\\小黑盒.exe' }, builtin).name === '游戏', '小黑盒 → 游戏');
+    ok(cls.classifyItem({ type: 'app', path: 'C:\\Program Files\\Heroic\\Heroic.exe' }, builtin).name === '游戏', 'Heroic → 游戏');
+    ok(cls.classifyItem({ type: 'app', path: 'C:\\Users\\QZRS\\AppData\\Local\\GitHubDesktop\\GitHubDesktop.exe' }, builtin).name === '开发', 'GitHub Desktop → 开发');
+    ok(cls.classifyItem({ type: 'app', path: SM('CMake\\CMake (cmake-gui).lnk') }, builtin).name === '开发', 'CMake → 开发');
+    ok(cls.classifyItem({ type: 'app', path: SM('Windows Kits\\Windows Software Development Kit\\Documentation for Desktop Apps.lnk') }, builtin).name === '开发', 'Windows Kits → 开发');
+    ok(cls.classifyItem({ type: 'app', path: 'C:\\Program Files\\Joplin\\Joplin.exe' }, builtin).name === '办公', 'Joplin 笔记 → 办公');
+    ok(cls.classifyItem({ type: 'app', path: 'D:\\Program Files\\TeamSpeak 3\\ts3client_win64.exe' }, builtin).name === '社交', 'TeamSpeak → 社交');
+    // ★ 「工具」排在最后：装在 Tools 目录下的游戏启动器仍该归「游戏」
+    ok(tool('C:\\Program Files\\Steam\\Tools\\steam.exe') === '游戏', '★ 顺序正确：「游戏」比「工具」先命中');
+
+    // —— ★ 内置表与仓库根的 classify.json 必须一字不差（改一处忘另一处 = 老客户端分错类）——
+    const cloudParsed = cls.parseRules(fs.readFileSync(path.join(__dirname, '..', '..', 'classify.json'), 'utf8'));
+    ok(!!cloudParsed, 'classify.json 能解析');
+    ok(JSON.stringify(cloudParsed.rules) === JSON.stringify(builtin.rules),
+      '★★ 内置表与 classify.json 完全一致（关键词一字不差）');
+
+    // —— 拿不准一律不猜（落桶） ——    ok(cls.classifyItem(null, builtin) === null, 'null 项 → 不猜');
     ok(cls.classifyItem({ type: 'app', path: '' }, builtin) === null, '空路径 → 不猜');
     ok(cls.classifyItem({ type: 'app', path: 'C:\\Users\\me\\%APPDATA%\\x.exe' }, builtin) === null, '残留 %VAR% → 不猜');
     ok(cls.classifyItem({ type: 'app', path: 'C:\\Windows\\write.exe' }, builtin).name === '软件', '★ 普通 .exe 拿不准 → 落「软件」（v2.0.0 兜底）');

@@ -25,14 +25,19 @@ const path = require('path');
    ★ 泛化特征词（v1.8.0）：一个词覆盖一类，而不是逐个精确项目名 ——
      downloader→下载、ocr→办公、office→办公套件、mpc/mpv/ffmpeg→媒体、blender→设计 等。 */
 const BUILTIN_RULES = [
-  { group: '游戏', icon: '🎮', match: ['\\steam\\', 'steamapps', 'epic games', 'wegame', 'ubisoft', 'riot games', 'battlenet', 'gog galaxy', 'origin games', '\\games\\', '\\game\\'] },
-  { group: '设计', icon: '🎨', match: ['adobe', 'autodesk', 'corel', 'affinity', 'blender', 'figma', 'sketchup'] },
-  { group: '办公', icon: '📝', match: ['office', 'wps', 'libreoffice', 'kingsoft', 'onenote', 'notion', 'typora', 'ocr'] },
-  { group: '开发', icon: '💻', match: ['nodejs', 'python.exe', '易语言', '\\python', 'python3', '\\git\\', 'visual studio', 'vs code', 'jetbrains', 'android studio', 'goland', 'pycharm', 'intellij', 'eclipse', '\\mingw', '\\go\\', '\\rust\\', '\\java\\', 'sublime text', '\\vim\\', 'neovim', '\\npm\\', 'poetry', 'hexo', 'rustscan', 'workbuddy', '按键精灵', 'quickmacro'] },
-  { group: '媒体', icon: '🎬', match: ['potplayer', 'vlc', 'obs studio', 'spotify', 'foobar2000', 'mpc', 'k-lite', 'mpv', 'ffmpeg', 'handbrake', 'video2x', '\\obs\\'] },
-  { group: '下载', icon: '⬇️', match: ['\\thunder\\', 'thunder network', 'download manager', '\\idm\\', 'qbittorrent', 'bitcomet', '\\utorrent\\', 'motrix', 'aria2', 'transmission', 'deluge', 'bilidown', 'downloader', 'baidunetdisk', 'aliyundrive', '\\quark\\', 'quarkcloud', 'nutstore', '\\onedrive\\', '\\weiyun\\', '\\ecloud\\', 'dropbox', 'google drive', 'googledrive', '\\mega\\'] },
-  { group: 'AI', icon: '🤖', match: ['llama', 'gpt', 'chatgpt', 'openai', 'claude', 'ollama', 'whisper', 'rvc', 'stable diffusion', 'sd-webui', 'comfyui', 'gemini'] },
-  { group: '社交', icon: '💬', match: ['wechat', '\\qq\\', 'tencent', 'telegram', 'discord', 'dingtalk', 'feishu', 'lark', '\\wecom\\'] },
+  { group: '游戏', icon: '🎮', match: ['\\steam\\', 'steamapps', 'epic games', 'epicgames', 'wegame', 'ubisoft', 'riot games', 'battlenet', 'gog galaxy', 'origin games', '\\games\\', '\\game\\', 'rockstar', 'heroic', 'overwolf', 'heybox', '小黑盒', 'ldplayer', 'leidian', 'dnplayer', 'fevergames', 'matonline', '\\uu\\'] },
+  { group: '设计', icon: '🎨', match: ['adobe', 'autodesk', 'corel', 'affinity', 'blender', 'figma', 'sketchup', 'canva', 'krita', 'gimp'] },
+  { group: '办公', icon: '📝', match: ['office', 'wps', 'libreoffice', 'kingsoft', 'onenote', 'notion', 'typora', 'ocr', 'joplin', 'obsidian'] },
+  { group: '开发', icon: '💻', match: ['nodejs', 'python.exe', '易语言', '\\python', 'python3', '\\git\\', 'visual studio', 'vs code', 'jetbrains', 'android studio', 'goland', 'pycharm', 'intellij', 'eclipse', '\\mingw', '\\go\\', '\\rust\\', '\\java\\', 'sublime text', '\\vim\\', 'neovim', '\\npm\\', 'poetry', 'hexo', 'rustscan', 'workbuddy', '按键精灵', 'quickmacro', 'githubdesktop', 'github desktop', 'cmake', 'xterminal', 'windows kits', 'anaconda', '\\conda', 'postman', 'navicat', 'dbeaver', 'docker'] },
+  { group: '媒体', icon: '🎬', match: ['potplayer', 'vlc', 'obs studio', 'obs-studio', 'obs64', 'spotify', 'foobar2000', 'mpc', 'k-lite', 'mpv', 'ffmpeg', 'handbrake', 'video2x', '\\obs\\', 'kugou', 'cloudmusic', 'qqmusic', 'iqiyi', 'qyclient', 'youku', 'qqlive', 'bilibili', 'bililive', 'livehime', 'baomihua', 'filmora', 'shanaencoder', 'imageglass'] },
+  { group: '下载', icon: '⬇️', match: ['\\thunder\\', 'thunder network', 'download manager', '\\idm\\', 'qbittorrent', 'bitcomet', '\\utorrent\\', 'motrix', 'aria2', 'transmission', 'deluge', 'bilidown', 'downloader', 'baidunetdisk', 'aliyundrive', '\\quark\\', 'quarkcloud', 'nutstore', '\\onedrive\\', '\\weiyun\\', '\\ecloud\\', 'dropbox', 'google drive', 'googledrive', '\\mega\\', '123pan', 'mcloud', 'vidjuice', 'hyperdown', 'pikpak'] },
+  { group: 'AI', icon: '🤖', match: ['llama', 'gpt', 'chatgpt', 'openai', 'claude', 'ollama', 'whisper', 'rvc', 'stable diffusion', 'sd-webui', 'comfyui', 'gemini', 'lm studio', 'lmstudio'] },
+  { group: '社交', icon: '💬', match: ['wechat', '\\qq\\', 'tencent', 'telegram', 'discord', 'dingtalk', 'feishu', 'lark', '\\wecom\\', 'teamspeak', 'kook'] },
+  /* ★ 工具（v2.0.19）：第三方**实用工具** —— 解压、系统监控、输入法、外设驱动、投屏、远程、网络代理。
+     与「系统工具」的分界是清楚的：系统工具=Windows 自带（只认路径，见 SYS_MENU_DIR / SYS_EXE），
+     工具=用户自己装的第三方小工具。放在最后：前面那些类别（游戏/媒体/开发…）优先，
+     一个装在 Tools 目录下的游戏启动器仍然归「游戏」。 */
+  { group: '工具', icon: '🧰', match: ['7-zip', '7zip', 'winrar', 'bandizip', 'bandisoft', 'peazip', 'nanazip', 'wiztree', '\\everything\\', 'systeminformer', 'processhacker', 'process monitor', 'ccleaner', 'huorong', '火绒', 'trafficmonitor', 'msi afterburner', 'rivatuner', 'lghub', 'logitech', 'armoury', 'asus', '\\weasel', '小狼毫', '\\rime', 'sogou', '输入法', 'scrcpy', 'linkandroid', '搞机', 'sunshine', 'moonlight', 'todesk', 'sunlogin', '向日葵', 'anydesk', 'teamviewer', 'parsec', 'clash', 'v2ray', 'easytier', 'zerotier', 'tailscale', 'snipaste', 'pixpin', 'adguard'] },
   /* ★ v2.0.1：「系统工具」不再设关键词。它只认**路径**（System32 / SystemApps / .msc / .cpl），
      也就是 Windows 自带的系统工具。第三方监控/清理/投屏工具（Process Monitor、TrafficMonitor、
      QtScrcpy、CCleaner…）是「软件」，落 SOFTWARE_GROUP 兜底，不能靠 cleaner/monitor/scrcpy 拉进来。 */
@@ -56,6 +61,15 @@ const SYS_EXE = [
   'resmon.exe', 'perfmon.exe', 'cleanmgr.exe', 'winver.exe', 'msinfo32.exe',
   'charmap.exe', 'magnify.exe', 'mspaint.exe', 'wordpad.exe', 'snippingtool.exe',
 ];
+
+/* ★ v2.0.19：Windows 开始菜单里的**系统文件夹**。
+   里面的东西是 Windows 自带的，但项是 `.lnk`：path 指向 Start Menu（不是 System32），
+   basename 又是「Calculator.lnk」「Task Manager.lnk」（不是 calc.exe / taskmgr.exe）——
+   前面两条路径规则都认不到，于是几十个自带工具被一键整理成「软件」。
+   ★ 判据仍然是**路径**，不是关键词：系统工具永远只认 Windows 自带。
+   中英文两套文件夹名都写上（Start Menu 的物理目录名一般是英文，但本地化版本可能不同）。
+   允许中间还有层级 —— `Programs\Accessories\System Tools\Character Map.lnk`。 */
+const SYS_MENU_DIR = /\/start menu\/programs\/(?:[^/]+\/)*(accessories|administrative tools|system tools|accessibility|windows powershell|windows administrative tools|附件|管理工具|系统工具|轻松使用)\//;
 
 /* 文档类文件：扩展名是确定性信号（和路径无关），txt/ini/word/markdown/pdf/办公表格 等归「文本文档」。
    与「系统工具」同级，都是不用猜的硬规则。 */
@@ -154,6 +168,9 @@ function classifyItem(item, rules) {
   // 4.5) Windows 自带工具按「可执行文件名」认（裸命令名没有路径，路径规则认不到）
   if (SYS_EXE.includes(path.basename(p))) return SYS_GROUP;
 
+  // 4.6) Windows 开始菜单的系统文件夹（附件 / 管理工具 / 系统工具 / 轻松使用 / Windows PowerShell）
+  if (SYS_MENU_DIR.test(p)) return SYS_GROUP;
+
   // 5) 关键词表（顺序即优先级，命中第一个就停）
   const list = (rules && Array.isArray(rules.rules)) ? rules.rules : [];
   for (const r of list) {
@@ -204,6 +221,6 @@ function computeMoves(groups, rules, defaultIds) {
 }
 
 module.exports = {
-  BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE, SOFTWARE_GROUP,
+  BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE, SOFTWARE_GROUP,
   parseRules, builtinRules, classifyItem, matchPath, computeMoves,
 };
