@@ -579,6 +579,11 @@ body.edit-mode .content { padding-bottom: 108px; }
   animation: fade .18s var(--ease);
 }
 .overlay[hidden] { display: none; }
+/* ★ 弹窗的弹窗：确认框 / 输入框必须盖在任何 .overlay 之上。
+   层级只看 DOM 顺序（全是一个 z-index），而 #confirmOverlay 在 DOM 里排得靠前，
+   后面的 #snapOverlay / #dupOverlay / #classifyOverlay 会把它压住 ——
+   在「清理重复项」里点删除，确认框被压在下面，必须先关掉弹窗才点得到。 */
+#confirmOverlay, #promptOverlay { z-index: 70; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
 .modal {

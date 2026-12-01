@@ -4086,6 +4086,24 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ 每组明写「保留哪条」—— 不能让人猜删的是哪一条');
       ok(/scan-item[\s\S]{0,80}data-id=/.test(appSrcQ) && /dupCount/.test(appSrcQ),
         '逐项勾选 + 实时显示已选数量');
+
+      // ⑨ ★ 确认框必须盖在弹窗之上：全是一个 z-index，层级只看 DOM 顺序，
+      //    而 #confirmOverlay 排得比 #dupOverlay / #snapOverlay / #classifyOverlay 早
+      //    → 用户在「清理重复项」里点删除，确认框被压在下面，得先关弹窗才点得到（v2.0.18 修）。
+      const zOf = sel => {
+        const i = cssQ.indexOf(sel);
+        if (i < 0) return NaN;
+        const m = cssQ.slice(i, i + 160).match(/z-index:\s*(\d+)/);
+        return m ? Number(m[1]) : NaN;
+      };
+      const zBase = zOf('.overlay {\n  position: fixed; inset: 0;');
+      const zConfirm = zOf('#confirmOverlay, #promptOverlay');
+      ok(Number.isFinite(zConfirm) && zConfirm > zBase,
+        `★ 确认框/输入框的 z-index 必须高于普通弹窗（实为 ${zConfirm} > ${zBase}）`);
+      const iConfirm = htmlQ.indexOf('id="confirmOverlay"');
+      const iDup = htmlQ.indexOf('id="dupOverlay"');
+      ok(iConfirm > 0 && iDup > iConfirm,
+        '★ #dupOverlay 在 DOM 里排在 #confirmOverlay 之后 —— 这正是必须靠 z-index 抬一手的原因（别再按 DOM 顺序指望它）');
     }
 
     // —— v2.0.0：网站真实 favicon ——
