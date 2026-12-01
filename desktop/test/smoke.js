@@ -131,14 +131,18 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       store.newItem('自制项', '🚀', 'app', 'notepad.exe'),
     ] }];
     const r1 = store.restoreDefaults(broken);
-    ok(r1.groupsAdded === 5, `缺失的 5 个默认分组被整组补回（实际 ${r1.groupsAdded}）`);
+    ok(r1.groupsAdded === 6, `缺失的 6 个默认分组被整组补回（实际 ${r1.groupsAdded}）`);
     ok(r1.itemsAdded > 0, `补回默认启动项 ${r1.itemsAdded} 个`);
     ok(broken.groups[0].id === 'mine' && broken.groups[0].items.length === 1,
       '★ 用户自建分组与自加项原样保留（恢复是加法，不是重置）');
     ok(broken.groups.some(g => g.id === 'files') && broken.groups.some(g => g.id === 'tools')
       && broken.groups.some(g => g.id === 'dev') && broken.groups.some(g => g.id === 'web')
-      && broken.groups.some(g => g.id === 'apps'),
-      '五个默认分组都回来了');
+      && broken.groups.some(g => g.id === 'apps') && broken.groups.some(g => g.id === 'stash'),
+      '六个默认分组都回来了');
+    ok(broken.groups.filter(g => store.TOP_ORDER.includes(g.id)).map(g => g.id).join(',') === 'tools,stash,files',
+      `★ 补回的三组按 系统工具 → 桌面收纳 → 文件与目录 的相对顺序排在一起（当前：${broken.groups.map(g => g.name).join(' / ')}`);
+    ok(broken.groups.findIndex(g => g.id === 'files') < broken.groups.findIndex(g => g.id === 'dev'),
+      '★ 三组都在「开发」之前（用户自建的「我的分组」仍在原位，不被挪走）');
 
     // 幂等：再点一次不该重复添加
     const before = broken.groups.reduce((n, g) => n + g.items.length, 0);
@@ -811,7 +815,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     noWeb.groups = noWeb.groups.filter(g => g.id !== 'web');
     const r5w = store.ensureWebOrder(noWeb);
     ok(r5w.changed === true && r5w.added === 0, '没有该分组时不报错、不凭空建组');
-    ok(noWeb.groups.length === 4, '分组数没变');
+    ok(noWeb.groups.length === 5, '分组数没变');
 
     // 接线：必须跑在 whenReady 里，且排在 createWindow() 之前
     const mainSrcW = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
@@ -3757,13 +3761,104 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '重复组的项并入了默认 apps 组');
     }
 
+    // —— v2.0.20：三个默认分组固定在最前（系统工具 → 桌面收纳 → 文件与目录）+ 系统工具中文化 ——
+    {
+      // ① 新装顺序：用户明确要求这三组在最上面
+      const ids = store.buildGroups().map(g => g.id);
+      const iT = ids.indexOf('tools');
+      const iS = ids.indexOf('stash');
+      const iF = ids.indexOf('files');
+      ok(iT === 0 && iS === 1 && iF === 2,
+        `★ 新装侧栏顺序 = 系统工具 → 桌面收纳 → 文件与目录（当前前三位：${ids.slice(0, 3).join(' / ')}）`);
+      ok(store.TOP_ORDER.join(',') === 'tools,stash,files',
+        '★ TOP_ORDER 单一来源（buildGroups / ensureGroupOrder / topSlotIndex 都读它）');
+      ok(store.buildGroups().some(g => g.id === 'stash' && g.name === '桌面收纳' && g.items.length === 0),
+        '★ 新装就有空的「桌面收纳」格子（收纳之前也看得到这一组）');
+
+      // ② 存量迁移：把这三组提到最前，其余相对顺序不变
+      const old = store.defaultConfig();
+      old.settings = {};
+      old.groups = old.groups.slice().sort((a, b) => 0);          // 保持一份拷贝
+      const shuffled = ['dev', 'web', 'apps', 'files', 'stash', 'tools'].map(id => old.groups.find(g => g.id === id));
+      const c = { settings: {}, groups: shuffled };
+      const r1 = store.ensureGroupOrder(c);
+      ok(r1.changed === true && c.groups.slice(0, 3).map(g => g.id).join(',') === 'tools,stash,files',
+        '★ 存量配置一次性把三组提到最前（老配置里它们散在后面）');
+      ok(c.groups.slice(3).map(g => g.id).join(',') === 'dev,web,apps',
+        '其余分组之间的相对顺序原样保留（只提前、不乱序）');
+      ok(r1.note.includes('系统工具'), `迁移有可读的日志：${r1.note}`);
+      ok(store.ensureGroupOrder(c).changed === false,
+        '★★ 只跑一次（groupOrderRev）—— 侧栏顺序允许用户手动拖，每次启动重置就是 bug');
+      ok((() => { const ok2 = { settings: {}, groups: [] }; store.ensureGroupOrder(ok2); return ok2.settings.groupOrderRev === store.GROUP_ORDER_REV; })(),
+        '即使没什么可挪也要落标记（否则每次启动都会白跑一遍）');
+
+      // ③ 首次收纳时新建的 stash 组也要落在第二位（不能 push 到末尾）
+      const noStash = { settings: {}, groups: store.defaultConfig().groups.filter(g => g.id !== 'stash') };
+      const g = store.ensureGroup(noStash, 'stash', '桌面收纳', '🗂️');
+      ok(g.id === 'stash' && noStash.groups[1] === g,
+        '★ 老配置第一次收纳时补建的「桌面收纳」直接落在第二位（不是拍到最末）');
+
+      // ④ 系统工具中文化：改前 42 项英文、改后剩 0
+      const wn = require('../src/lib/winname');
+      ok(wn.zhName('Calculator') === '计算器' && wn.zhName('Task Manager') === '任务管理器',
+        '名字表能查到（大小写不敏感）');
+      ok(wn.zhName('Calculator.lnk') === null || wn.zhName('Calculator.lnk') === undefined,
+        '表里只有裸名，带扩展名的查不到 → 调用方自己剥');
+      ok(wn.shouldRename({ name: 'Calculator', path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Accessories\\Calculator.lnk' }),
+        '★ 开始菜单系统文件夹里的 Calculator.lnk → 该改名');
+      ok(wn.shouldRename({ name: 'Services', path: 'services.msc' }), '裸命令名 services.msc → 该改名');
+      ok(wn.shouldRename({ name: 'Registry Editor', path: 'C:\\Windows\\regedit.exe' }),
+        '★ Windows 根下的 regedit.exe 也算系统工具（不在 System32）');
+      ok(!wn.shouldRename({ name: 'Notepad', path: 'D:\\MyTools\\Notepad.exe' }),
+        '★★ 用户自己装在 D 盘的 Notepad 绝不改名（名字命中还得路径像系统工具，两条都要）');
+      ok(!wn.shouldRename({ name: 'Notepad', path: 'C:\\Program Files\\Notepad++\\notepad++.exe' }),
+        '第三方同名程序不改（notepad++ 不是系统工具）');
+      ok(!wn.shouldRename({ name: '我的工具', path: 'calc.exe' }),
+        '名字没命中表就不动（哪怕路径是系统工具）');
+      ok(wn.zhName('Windows PowerShell') === 'Windows PowerShell',
+        '★ 专有名词保留原文（PowerShell / 记事本 之类不要硬翻成「窗口贝壳」）');
+
+      const cn = { settings: {}, groups: [
+        { id: 'tools', name: '系统工具', items: [
+          { id: 'a', name: 'Calculator', path: 'C:\\Windows\\System32\\calc.exe', type: 'app' },
+          { id: 'b', name: 'Notepad', path: 'D:\\Mine\\Notepad.exe', type: 'app' },
+          { id: 'c', name: '服务', path: 'services.msc', type: 'app' },
+        ] },
+      ] };
+      const lr = store.localizeToolNames(cn);
+      ok(lr.renamed === 1 && cn.groups[0].items[0].name === '计算器',
+        `★ 只改系统工具那一条（实际改 ${lr.renamed} 项）`);
+      ok(cn.groups[0].items[1].name === 'Notepad', '★ 用户自己的 Notepad 原样不动');
+      ok(cn.groups[0].items[2].name === '服务', '已经是中文的不重复改');
+      ok(store.localizeToolNames(cn).changed === false,
+        '★ 只跑一次（winNameRev）—— 之后用户手动改的名字不再被覆盖');
+
+      // ⑤ 扫描导入的那一刻就给中文名（不然「清理重复项」之前先看到一堆英文）
+      const scanSrcW = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'scan.js'), 'utf8');
+      ok(/require\('\.\/winname'\)/.test(scanSrcW) && /winname\.shouldRename/.test(scanSrcW),
+        '★ 开始菜单扫描导入时就走 winname 判定（导入即中文，不用等迁移）');
+      ok(/name: zh \|\| name/.test(scanSrcW), '没命中表就保留原名（绝不变成空名字）');
+
+      // ⑥ 侧栏顺序 = 配置里 groups 的数组顺序（渲染层不许自己再排一遍）
+      //   否则 store 里费劲排好的「系统工具/桌面收纳/文件与目录」到界面上又乱了。
+      const navSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      const navAt = navSrc.indexOf('function renderNav()');
+      const navBody = navAt >= 0 ? navSrc.slice(navAt, navAt + 3000) : '';
+      ok(navBody.includes('state.config.groups.forEach'),
+        '★ 侧栏直接按 state.config.groups 的顺序铺（配置顺序就是看到的顺序）');
+      ok(!/\.sort\(/.test(navBody),
+        '★★ renderNav 里不许再 sort —— 一 sort 用户手动拖的顺序和 store 排的默认顺序都会被冲掉');
+    }
+
     // —— v2.0.14 / v2.0.15：默认「文件与目录」含资源管理器那几个标准位置 ——
     {
       const FAKE_HOME = 'C:\\Users\\Tester';
       // buildGroups 会 keep() 掉本机不存在的目录（测试机未必有 Pictures/Videos），
       // 所以「默认值里有没有」只能对着源码验：看定义顺序。
       const storeSrcF = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8');
-      const filesBlock = storeSrcF.slice(storeSrcF.indexOf("id: 'files'"), storeSrcF.indexOf("id: 'tools'"));
+      // ★ 结束锚点用 `id: 'dev'`（排在 files 之后）—— v2.0.20 把 tools/stash 提到了 files 之前，
+      //   再拿它们当结束锚点会 slice 出空串，断言全变假失败。
+      const filesBlock = storeSrcF.slice(storeSrcF.indexOf("id: 'files'"), storeSrcF.indexOf("id: 'dev'"));
       const iDl = filesBlock.indexOf("'下载'");
       const iDesk = filesBlock.indexOf("'桌面'");
       const iDoc = filesBlock.indexOf("'文档'");
@@ -4055,6 +4150,26 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(dedup.identityOf({ id: 'i', name: 'D', path: 'C:\\d', type: 'folder' }, null)
         !== dedup.identityOf({ id: 'j', name: 'D', path: 'C:\\d', type: 'app' }, null),
         '不同类型（文件夹 / 程序）永不互相判重');
+
+      // ①-b v2.0.20：裸命令名 ≡ %SystemRoot%\System32\同名
+      //   ★ 系统工具在配置里有两种存法：自建项写 `calc.exe`，开始菜单导入的是 .lnk → 解析到完整路径。
+      //     裸名按 resolve.js 的顺序本来就先找 System32，所以确实是同一个程序。
+      const same = (a, b) => dedup.identityOf({ id: 'x', path: a, type: 'app' }, null)
+        === dedup.identityOf({ id: 'y', path: b, type: 'app' }, null);
+      ok(same('calc.exe', 'C:\\Windows\\System32\\calc.exe'),
+        '★ 裸命令名与 System32 下的完整路径算同一个（自建「计算器」与开始菜单那条是同一样东西）');
+      ok(same('services.msc', 'C:\\Windows\\System32\\services.msc'), '.msc 的裸名同理');
+      ok(same('regedit.exe', 'C:\\Windows\\regedit.exe'),
+        '★ regedit 住在 Windows 根下（不在 System32），只认 System32 会漏掉它');
+      ok(!same('calc.exe', 'C:\\Windows\\System32\\win32calc.exe'),
+        '★★ 裸名 calc.exe 与 win32calc.exe 是**两个程序**（calc.exe 只是跳转壳）—— 绝不能因为名字像就合并');
+      ok(!same('python.exe', 'C:\\Python311\\python.exe'),
+        '★ 非 System32 目录里的同名 exe 不算同一个（否则全机搜到的 python.exe 会被合成一个）');
+      ok(!same('foo.exe', 'C:\\Windows\\SysWOW64\\foo.exe'),
+        '★★ SysWOW64 里的是 32 位版本，是另一个文件，刻意不归并');
+      ok(!same('bar.exe', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\bar.exe'),
+        '只认 Windows / System32 的正下方一层，更深的子目录不算');
+      ok(!same('D:\\a\\app.exe', 'D:\\b\\app.exe'), '两个不同目录里的同名程序当然不是同一个');
 
       // ② 留哪条：收藏 > 用过 > 直接指向 exe > 建得早
       const lnkI = { id: 'k', path: 'C:\\a.lnk', type: 'app' };

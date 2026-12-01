@@ -29,6 +29,32 @@ function normArgs(a) {
 }
 
 /**
+ * 判重用的**规范路径**：把「裸命令名」与 `%SystemRoot%\System32\<同名>` 视作同一目标。
+ *
+ * 为什么要这条：系统工具在配置里常有两种写法 ——
+ *   自建的「计算器」存的是 `calc.exe`，从开始菜单导入的是 `Calculator.lnk`（目标 System32\calc.exe）。
+ * 裸命令名本来就按 resolve.js 的顺序**先找 System32**，所以 `calc.exe` 与
+ * `C:\Windows\System32\calc.exe` 确实是同一个程序，该判为重复。
+ * ★ 只归并 `/system32/` 这一层：SysWOW64 里同名的是 32 位版本（不同文件），
+ *   两个不同版本的 python.exe 之类也不会被合并。
+ */
+function canonPath(p0) {
+  const raw = String(p0 || '').trim();
+  const s = normPath(raw);
+  if (!s) return s;
+
+  // ① 裸命令名：`calc.exe` / `services.msc` —— 按 resolve.js 的顺序就是先找 System32
+  if (!/[:\\/]/.test(raw) && /\.(exe|msc|cpl)$/.test(s)) return 'sys:' + s;
+
+  // ② %SystemRoot% 下**直接一层**的文件：`C:\Windows\System32\calc.exe`、`C:\Windows\regedit.exe`
+  //    （regedit 就住在 Windows 根下，不在 System32 里，只认 System32 会漏）
+  //    ★ 刻意不认 SysWOW64 与更深的子目录：那里同名的是 32 位版本或另一套程序，不是同一个文件。
+  const m = s.replace(/\\/g, '/').match(/\/windows\/(?:system32\/)?([^/]+)$/);
+  if (m) return 'sys:' + m[1];
+  return s;
+}
+
+/**
  * 一项的「身份」。resolved 是该 .lnk 解析出来的 { target, args }（没有就传 null）。
  * ★ 参数必须参与身份：`cmd.exe` 与「Developer Command Prompt」（cmd.exe /k ...）是两回事。
  */
@@ -38,7 +64,7 @@ function identityOf(it, resolved) {
   const p = String(target || (it && it.path) || '').trim();
   if (p) {
     const args = (resolved && resolved.args) || (it && it.args) || '';
-    return `${type}|p:${normPath(p)}|a:${normArgs(args)}`;
+    return `${type}|p:${canonPath(p)}|a:${normArgs(args)}`;
   }
   return `${type}|n:${String((it && it.name) || '').toLowerCase().trim()}`;
 }
@@ -105,4 +131,4 @@ function shortcutsToResolve(items) {
     .map(it => it.path);
 }
 
-module.exports = { findDuplicates, collectItems, shortcutsToResolve, identityOf, better, normPath, normArgs };
+module.exports = { findDuplicates, collectItems, shortcutsToResolve, identityOf, better, canonPath, normPath, normArgs };

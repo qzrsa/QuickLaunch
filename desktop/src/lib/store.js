@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { app } = require('electron');
 const resolveLib = require('./resolve');
+const winname = require('./winname');
 
 const PALETTE = ['#3b6cf6', '#7c5cff', '#12b886', '#ff8a3d',
   '#f2506e', '#14b8c4', '#f0b429', '#8b8f9a'];
@@ -81,19 +82,8 @@ function buildGroups() {
 
   let groups = [
     {
-      id: 'files', name: '文件与目录', icon: '📁', color: PALETTE[0],
-      items: keep([
-        newItem('下载', '📥', 'folder', path.join(home, 'Downloads'), { desc: 'Downloads' }),
-        newItem('桌面', '🗂️', 'folder', path.join(home, 'Desktop'), { desc: 'Desktop' }),
-        newItem('文档', '📄', 'folder', path.join(home, 'Documents'), { desc: 'Documents' }),
-        newItem('图片', '🖼️', 'folder', path.join(home, 'Pictures'), { desc: 'Pictures' }),
-        newItem('视频', '🎬', 'folder', path.join(home, 'Videos'), { desc: 'Videos' }),
-        newItem('工作区', '🧰', 'folder', 'D:\\WorkBuddy', { desc: 'D:\\WorkBuddy' }),
-        newItem('本机磁盘', '💽', 'cmd', 'explorer.exe "shell:MyComputerFolder"', { desc: '资源管理器 · 此电脑' }),
-        newItem('回收站', '🗑️', 'cmd', 'explorer.exe "shell:RecycleBinFolder"', { desc: '资源管理器 · 回收站' }),
-      ]),
-    },
-    {
+      // ★ 顺序有讲究（用户明确要求）：系统工具 → 桌面收纳 → 文件与目录 排在最前面，
+      //   其余分组跟在后面。存量配置不会因为改了这里就自动重排 —— 见 ensureGroupOrder()。
       id: 'tools', name: '系统工具', icon: '🛠️', color: PALETTE[2],
       items: keep([
         newItem('任务管理器', '📊', 'app', 'taskmgr.exe'),
@@ -104,6 +94,25 @@ function buildGroups() {
         newItem('记事本', '📝', 'app', 'notepad.exe'),
         newItem('终端', '🖥️', 'app', 'wt.exe'),
         newItem('控制面板', '🎛️', 'cmd', 'control.exe', { desc: 'Control Panel' }),
+      ]),
+    },
+    {
+      // 桌面收纳：默认给一个空位置（新装就能看到这一格），收纳后才往里放东西。
+      // id 固定 stash —— 还原、进度、快照都靠它认人，绝不能按名字找。
+      id: 'stash', name: '桌面收纳', icon: '🗂️', color: PALETTE[3],
+      items: [],
+    },
+    {
+      id: 'files', name: '文件与目录', icon: '📁', color: PALETTE[0],
+      items: keep([
+        newItem('下载', '📥', 'folder', path.join(home, 'Downloads'), { desc: 'Downloads' }),
+        newItem('桌面', '🗂️', 'folder', path.join(home, 'Desktop'), { desc: 'Desktop' }),
+        newItem('文档', '📄', 'folder', path.join(home, 'Documents'), { desc: 'Documents' }),
+        newItem('图片', '🖼️', 'folder', path.join(home, 'Pictures'), { desc: 'Pictures' }),
+        newItem('视频', '🎬', 'folder', path.join(home, 'Videos'), { desc: 'Videos' }),
+        newItem('工作区', '🧰', 'folder', 'D:\\WorkBuddy', { desc: 'D:\\WorkBuddy' }),
+        newItem('本机磁盘', '💽', 'cmd', 'explorer.exe "shell:MyComputerFolder"', { desc: '资源管理器 · 此电脑' }),
+        newItem('回收站', '🗑️', 'cmd', 'explorer.exe "shell:RecycleBinFolder"', { desc: '资源管理器 · 回收站' }),
       ]),
     },
     {
@@ -138,7 +147,7 @@ function buildGroups() {
   ];
 
   groups = groups.map(g => Object.assign({}, g, { items: dedupeName(g.items) }))
-    .filter(g => g.items.length || g.id === 'apps');
+    .filter(g => g.items.length || g.id === 'apps' || g.id === 'stash');
   return groups;
 }
 
@@ -284,12 +293,33 @@ function annotate(cfg) {
   return cfg;
 }
 
+/** v2.0.20：用户明确要求的三个默认置顶分组（顺序即侧栏顺序）。 */
+const TOP_ORDER = ['tools', 'stash', 'files'];
+
+/** 新组该插在第几位：固定名单里的按 TOP_ORDER 落位，其余照旧放最后。 */
+function topSlotIndex(groups, id) {
+  const list = groups || [];
+  const at = TOP_ORDER.indexOf(id);
+  if (at < 0) return list.length;
+  for (let i = at + 1; i < TOP_ORDER.length; i++) {
+    const j = list.findIndex(x => x && x.id === TOP_ORDER[i]);
+    if (j >= 0) return j;
+  }
+  for (let i = at - 1; i >= 0; i--) {
+    const j = list.findIndex(x => x && x.id === TOP_ORDER[i]);
+    if (j >= 0) return j + 1;
+  }
+  return list.length;
+}
+
 /** 按 id 找分组，没有就以给定外观创建（用于「拖入的快捷方式」这类按需分组） */
 function ensureGroup(cfg, id, name, icon, colorIdx = 4) {
   let g = (cfg.groups || []).find(x => x.id === id);
   if (!g) {
     g = { id, name, icon, color: PALETTE[colorIdx % PALETTE.length], items: [] };
-    cfg.groups.push(g);
+    // ★ 「桌面收纳」是第一次收纳时才建的，也要落在「系统工具」之后、「文件与目录」之前，
+    //   不然新装看到的位置和用起来之后的位置对不上。
+    (cfg.groups || (cfg.groups = [])).splice(topSlotIndex(cfg.groups, id), 0, g);
   }
   if (!Array.isArray(g.items)) g.items = [];
   return g;
@@ -364,7 +394,9 @@ function restoreDefaults(cfg) {
         id: d.id, name: d.name, icon: d.icon, color: d.color,
         items: (d.items || []).map(i => Object.assign({}, i)),
       };
-      cfg.groups.push(g);
+      // ★ 用 topSlotIndex 落位而不是 push：补回的「系统工具 / 桌面收纳 / 文件与目录」
+      //   得回到最前面那三格（否则用户点完「恢复默认」看到顺序又乱了，还以为没恢复）。
+      cfg.groups.splice(topSlotIndex(cfg.groups, d.id), 0, g);
       out.groupsAdded++;
       out.itemsAdded += g.items.length;
       out.groups.push(`${g.name}（+${g.items.length}）`);
@@ -592,9 +624,70 @@ function migrateFilesGroup(cfg, homeDir) {
   return out;
 }
 
+/* ---------------------------------------------- 默认分组顺序（v2.0.20） */
+
+/**
+ * 把「系统工具 / 桌面收纳 / 文件与目录」提到侧栏最前面（顺序就是 `cfg.groups` 的数组顺序）。
+ *
+ * ★ 只跑一次（`settings.groupOrderRev`）：侧栏顺序允许用户手动拖（`reorderGroup()`），
+ *   跑过一次之后就再也不干预 —— 否则每次启动都把人家拖好的顺序重置，那就成 bug 了。
+ * ★ 不新建分组，只调整**已有的**那几组的相对位置；没有「桌面收纳」的配置保持原样。
+ */
+const GROUP_ORDER_REV = 1;
+
+function ensureGroupOrder(cfg) {
+  const out = { changed: false, note: '' };
+  if (!cfg || typeof cfg !== 'object') return out;
+  if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
+  if (Number(cfg.settings.groupOrderRev || 0) >= GROUP_ORDER_REV) return out;
+  cfg.settings.groupOrderRev = GROUP_ORDER_REV;
+
+  const groups = Array.isArray(cfg.groups) ? cfg.groups : [];
+  if (!groups.length) return out;
+  const top = TOP_ORDER.map(id => groups.find(g => g && g.id === id)).filter(Boolean);
+  if (!top.length) { out.note = '没有需要提前的分组，只记标记'; return out; }
+  const next = top.concat(groups.filter(g => top.indexOf(g) < 0));
+  if (next.every((g, i) => g === groups[i])) return out;      // 已经是对的，不用写盘
+  cfg.groups = next;
+  out.changed = true;
+  out.note = '顺序调整为「' + top.map(g => g.name).join(' / ') + '」在最前';
+  return out;
+}
+
+/* ---------------------------------------------- Windows 自带工具改中文名（v2.0.20） */
+
+/**
+ * 开始菜单进来的系统工具是 `.lnk`，导入时用的是文件名 —— 于是「计算器」变成了 `Calculator`。
+ * 这里一次性把**确实是 Windows 自带工具**的项改成中文名（判定在 `lib/winname.js`）：
+ * 名字精确命中 + 路径像系统工具（System32 / .msc / .cpl / 开始菜单的系统文件夹 / 裸命令名），
+ * 两条同时满足才改 —— 用户自己叫 `Notepad` 的第三方程序不会被误改。
+ * ★ 只跑一次（`settings.winNameRev`）：之后用户手动改的名字不再动。
+ */
+const WIN_NAME_REV = 1;
+
+function localizeToolNames(cfg) {
+  const out = { changed: false, renamed: 0, note: '' };
+  if (!cfg || typeof cfg !== 'object') return out;
+  if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
+  if (Number(cfg.settings.winNameRev || 0) >= WIN_NAME_REV) return out;
+  cfg.settings.winNameRev = WIN_NAME_REV;
+
+  for (const g of (cfg.groups || [])) {
+    for (const it of (g && g.items) || []) {
+      if (!winname.shouldRename(it)) continue;
+      it.name = winname.zhName(it.name) || it.name;
+      out.renamed++;
+    }
+  }
+  out.changed = out.renamed > 0;
+  if (out.renamed) out.note = `${out.renamed} 个 Windows 自带工具改成中文名`;
+  return out;
+}
+
 module.exports = {
   init, load, save, annotate, defaultConfig, buildGroups, ensureGroup, ensureGroupByName, restoreDefaults,
-  ensureWebOrder, migrateGroups, migrateFilesGroup, WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV,
+  ensureWebOrder, migrateGroups, migrateFilesGroup, ensureGroupOrder, localizeToolNames,
+  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, TOP_ORDER,
   expandEnv, pathExists, itemOk, uid, newItem,
   configDir, configFile, PALETTE,
 };

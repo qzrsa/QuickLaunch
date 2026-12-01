@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const importer = require('./importer');
+const winname = require('./winname');
 
 const SKIP_WORDS = ['卸载', 'uninstall', 'readme', '帮助', 'help', '文档', 'docs',
   'license', '许可', 'changelog', '更新日志', '官方网站', 'website', '网址',
@@ -32,7 +33,10 @@ function walk(dir, root, depth, out) {
       const name = path.basename(e.name, path.extname(e.name));
       const lname = name.toLowerCase();
       if (SKIP_WORDS.some(w => lname.includes(w))) continue;
-      out.push({ name, path: full, type: 'app', source: '开始菜单' });
+      // ★ 开始菜单里的系统工具是 .lnk，文件名是英文（Calculator / Task Manager）——
+      //   导入前先换成中文名，否则「系统工具」组里全是看不懂的英文（v2.0.20）
+      const zh = winname.shouldRename({ name, path: full }) ? winname.zhName(name) : null;
+      out.push({ name: zh || name, path: full, type: 'app', source: '开始菜单' });
     }
   }
 }
