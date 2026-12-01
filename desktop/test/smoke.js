@@ -3682,6 +3682,67 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '重复组的项并入了默认 apps 组');
     }
 
+    // —— v2.0.14：默认「文件与目录」含资源管理器那几个标准位置 ——
+    {
+      const FAKE_HOME = 'C:\\Users\\Tester';
+      // buildGroups 会 keep() 掉本机不存在的目录（测试机未必有 Pictures/Videos），
+      // 所以「默认值里有没有」只能对着源码验：看定义顺序。
+      const storeSrcF = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8');
+      const filesBlock = storeSrcF.slice(storeSrcF.indexOf("id: 'files'"), storeSrcF.indexOf("id: 'tools'"));
+      const iDl = filesBlock.indexOf("'下载'");
+      const iDesk = filesBlock.indexOf("'桌面'");
+      const iDoc = filesBlock.indexOf("'文档'");
+      const iPic = filesBlock.indexOf("'图片'");
+      const iVid = filesBlock.indexOf("'视频'");
+      ok(iDoc > 0 && iPic > iDoc && iVid > iPic, '★ 新装的「文件与目录」有 文档 → 图片 → 视频');
+      ok(iDl > 0 && iDesk > iDl, '★ 下载 / 桌面 仍在（顺序与资源管理器一致）');
+      ok(/newItem\('图片', '🖼️', 'folder', path\.join\(home, 'Pictures'\)/.test(filesBlock)
+        && /newItem\('视频', '🎬', 'folder', path\.join\(home, 'Videos'\)/.test(filesBlock),
+        '「图片」「视频」指向用户目录下真实存在的 Pictures / Videos');
+
+      // 老配置（缺图片/视频）→ 一次性补齐，插在「文档」后面
+      const mkCfg = () => ({
+        settings: {},
+        groups: [{
+          id: 'files', name: '文件与目录', icon: '📁', items: [
+            store.newItem('下载', '📥', 'folder', path.join(FAKE_HOME, 'Downloads')),
+            store.newItem('文档', '📄', 'folder', path.join(FAKE_HOME, 'Documents')),
+            store.newItem('工作区', '🧰', 'folder', 'D:\\WorkBuddy'),
+          ],
+        }],
+      });
+      const oldCfg = mkCfg();
+      const ofg = oldCfg.groups[0];
+      const fr = store.migrateFilesGroup(oldCfg, FAKE_HOME);
+      ok(fr.changed === true && fr.added === 2, '★ 老配置补上「图片」「视频」两项');
+      ok(ofg.items.length === 5, '只加这两项，其余项一个不删');
+      ok(ofg.items.map(i => i.name).join('>') === '下载>文档>图片>视频>工作区',
+        `★ 补在「文档」后面（实际：${ofg.items.map(i => i.name).join('>')}）`);
+      ok(ofg.items[2].type === 'folder' && /Users\\Tester\\Pictures$/i.test(ofg.items[2].path),
+        '「图片」指向用户目录下的 Pictures');
+      ok(store.migrateFilesGroup(oldCfg, FAKE_HOME).changed === false, '★ 只跑一次（filesRev 开关，幂等）');
+
+      // 用户自己加过同路径 → 不再重复加
+      const dupe = mkCfg();
+      dupe.groups[0].items.push(store.newItem('我的图', '🖼️', 'folder', path.join(FAKE_HOME, 'Pictures')));
+      const dr2 = store.migrateFilesGroup(dupe, FAKE_HOME);
+      ok(dr2.added === 1 && dupe.groups[0].items.filter(i => /Pictures$/i.test(i.path)).length === 1,
+        '★ 已有同路径的项就不重复加（用户改过名的也认）');
+
+      // 分组被删了 → 只记标记，不报错、不凭空建组
+      const noFiles = store.defaultConfig();
+      noFiles.groups = noFiles.groups.filter(g => g.id !== 'files');
+      const nf = store.migrateFilesGroup(noFiles, FAKE_HOME);
+      ok(nf.changed === true && nf.added === 0 && noFiles.groups.every(g => g.id !== 'files'),
+        '没有该分组时不报错、不凭空建组');
+
+      // 主进程启动时必须真的调到（漏了就老用户永远看不到这两个）
+      const bootSrcF = mainSrcC.slice(mainSrcC.indexOf('app.whenReady()'), mainSrcC.indexOf('app.whenReady()') + 2600);
+      ok(/store\.migrateFilesGroup\(/.test(bootSrcF), '主进程启动时调用 migrateFilesGroup');
+      ok(bootSrcF.indexOf('store.migrateFilesGroup(') < bootSrcF.indexOf('createWindow();'),
+        '★ 补系统位置排在 createWindow() 之前');
+    }
+
     // —— v2.0.0：网站真实 favicon ——
     ok(/bufferToIconDataUrl/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'icon.js'), 'utf8'))
       && /bufferToIconDataUrl/.test(mainSrcC),

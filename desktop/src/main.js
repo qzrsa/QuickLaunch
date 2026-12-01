@@ -1681,15 +1681,18 @@ if (!app.requestSingleInstanceLock()) {
     loadClassifyRules();   // 读缓存分类表（同步），读不到就用内置兜底
     // 一次性修正，都排在 createWindow / createTray 之前（否则首屏先按旧名字/旧顺序铺出来闪一下）：
     //   ①「网站」前两项（Google / 百度） ②分组改名迁移（常用网站→网站、易语言→开发）
+    //   ③「文件与目录」补系统位置（图片 / 视频）
     try {
       const c = store.load();
       const r = store.ensureWebOrder(c);
       const m = store.migrateGroups(c);
-      if (r.changed || m.changed) {
+      const f = store.migrateFilesGroup(c);
+      if (r.changed || m.changed || f.changed) {
         store.save(c);
         if (r.added || r.moved) console.log('[migrate] 网站顺序已修正：' + r.note);
         else if (r.note) console.log('[migrate] ' + r.note);
         if (m.note) console.log('[migrate] 分组迁移：' + m.note);
+        if (f.added) console.log('[migrate] 文件与目录：' + f.note);
       }
     } catch (e) {
       console.warn('[migrate] 迁移失败：', e.message);

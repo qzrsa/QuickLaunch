@@ -86,6 +86,8 @@ function buildGroups() {
         newItem('下载', '📥', 'folder', path.join(home, 'Downloads'), { desc: 'Downloads' }),
         newItem('桌面', '🗂️', 'folder', path.join(home, 'Desktop'), { desc: 'Desktop' }),
         newItem('文档', '📄', 'folder', path.join(home, 'Documents'), { desc: 'Documents' }),
+        newItem('图片', '🖼️', 'folder', path.join(home, 'Pictures'), { desc: 'Pictures' }),
+        newItem('视频', '🎬', 'folder', path.join(home, 'Videos'), { desc: 'Videos' }),
         newItem('工作区', '🧰', 'folder', 'D:\\WorkBuddy', { desc: 'D:\\WorkBuddy' }),
         newItem('本机磁盘', '💽', 'cmd', 'explorer.exe "shell:MyComputerFolder"', { desc: '资源管理器 · 此电脑' }),
       ]),
@@ -528,9 +530,64 @@ function migrateGroups(cfg) {
   return out;
 }
 
+/* ---------------------------------------------- 「文件与目录」补系统位置（v2.0.14） */
+
+/**
+ * 一次性给「文件与目录」补齐资源管理器左侧那几个标准位置（图片 / 视频）。
+ *
+ * ★ 同 Web 顺序一样：光改 `buildGroups()` 只对新装生效，老配置落盘后再不看默认值。
+ *   开关 `settings.filesRev`（rev 1）——只跑一次。
+ * 规则：
+ *   - 已有同路径（不分大小写）→ 不动（用户自己加过就不重复加）
+ *   - 插在「文档」后面，没有「文档」就追加到末尾
+ *   - 只碰 files 这一组，其余组与用户自建项一个都不动
+ */
+const FILES_REV = 1;
+
+const FILES_EXTRA = [
+  { name: '图片', icon: '🖼️', dir: 'Pictures', desc: 'Pictures' },
+  { name: '视频', icon: '🎬', dir: 'Videos', desc: 'Videos' },
+];
+
+function migrateFilesGroup(cfg, homeDir) {
+  const out = { changed: false, added: 0, note: '' };
+  if (!cfg || typeof cfg !== 'object') return out;
+  if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
+  if (Number(cfg.settings.filesRev || 0) >= FILES_REV) return out;
+
+  cfg.settings.filesRev = FILES_REV;
+  out.changed = true;
+
+  const groups = Array.isArray(cfg.groups) ? cfg.groups : null;
+  const g = groups ? groups.find(x => x && (x.id === 'files' || x.name === '文件与目录')) : null;
+  if (!g || !Array.isArray(g.items)) {
+    out.note = '没有「文件与目录」分组，只记标记';
+    return out;
+  }
+
+  const home = homeDir || app.getPath('home');
+  const seen = new Set(g.items.filter(Boolean).map(i => String(i.path || '').toLowerCase()));
+
+  const fresh = [];
+  for (const e of FILES_EXTRA) {
+    const p = path.join(home, e.dir);
+    if (seen.has(p.toLowerCase())) continue;
+    seen.add(p.toLowerCase());
+    fresh.push(newItem(e.name, e.icon, 'folder', p, { desc: e.desc }));
+  }
+  if (!fresh.length) { out.note = '已经有了，不用补'; return out; }
+
+  const docIdx = g.items.findIndex(i => i && i.name === '文档');
+  const at = docIdx >= 0 ? docIdx + 1 : g.items.length;
+  g.items.splice(at, 0, ...fresh);
+  out.added = fresh.length;
+  out.note = `新增 ${out.added} 项系统位置`;
+  return out;
+}
+
 module.exports = {
   init, load, save, annotate, defaultConfig, buildGroups, ensureGroup, ensureGroupByName, restoreDefaults,
-  ensureWebOrder, migrateGroups, WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV,
+  ensureWebOrder, migrateGroups, migrateFilesGroup, WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV,
   expandEnv, pathExists, itemOk, uid, newItem,
   configDir, configFile, PALETTE,
 };
