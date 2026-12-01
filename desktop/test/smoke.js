@@ -3657,21 +3657,6 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '已在正确组（系统工具/开发）的不动');
     ok(!moves.some(m => m.itemId === 'a6'), '自定义组里的项不碰');
 
-    // —— ★ 桌面收纳（id 固定 stash）永不参与整理（v2.0.20）——
-    // 里面是用户自己从桌面搬进来的东西（存档修改器、临时脚本、自编译工具），
-    // 被一键整理按关键词搬进「游戏/工具」就等于收纳白做了，还原桌面时也找不到。
-    const stashG = [{ id: 'stash', name: '桌面收纳', auto: true, items: [
-      { id: 'z1', name: '某游戏', type: 'app', path: 'C:\\Steam\\steamapps\\z.exe' },
-      { id: 'z2', name: '7-Zip', type: 'app', path: 'C:\\Program Files\\7-Zip\\7zFM.exe' },
-    ] }];
-    ok(cls.STASH_GID === 'stash', '收纳组 id 固定为 stash');
-    ok(cls.computeMoves(stashG, builtin).length === 0,
-      '★ 桌面收纳里的项一个都不动（哪怕它们长得像游戏/工具）');
-    ok(cls.computeMoves([{ ...stashG[0], auto: false }], builtin).length === 0,
-      '★ 没有 auto 标记也一样不动（显式跳过，不靠"恰好不是 auto 组"）');
-    ok(cls.computeMoves([{ ...stashG[0], id: 'apps', name: '软件' }], builtin).length === 2,
-      '★ 对照：同样两项放在「软件」组里就会被整理（证明这条断言没写松）');
-
     // —— 扫描导入的「已安装软件」组（scanned）也要能一键整理（v2.0.12 修复：漏了它一个都分不了） ——
     const scannedG = [{ id: 'scanned', name: '已安装软件', items: [
       { id: 's1', name: 'Steam', type: 'app', path: 'C:\\Steam\\steam.exe' },

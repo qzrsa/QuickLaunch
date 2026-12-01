@@ -201,25 +201,14 @@ function matchPath(p, keyword) {
  * @returns {{itemId:string,name:string,fromGid:string,fromGname:string,toName:string,toIcon:string}[]}
  * 规则：
  *  - 自定义组（非默认 id、无 auto 标记）里的项一律不碰 —— 尊重用户手动摆放
- *  - 「桌面收纳」（id 固定为 stash）**永远不碰**，见下面 STASH_GID 的说明
  *  - 拿不准（classifyItem 返回 null）的项不动
  *  - 已经在正确组（组名 == 目标组名）的项不动
  */
-
-/* ★ v2.0.20：「桌面收纳」是不参与整理的。
-   里面装的是用户自己从桌面搬进来的东西（可能是自编译的小工具、存档修改器、临时脚本），
-   它们本来就"不属于任何类别"—— 收纳的意义是让桌面干净、启动项还留着，
-   要是被一键整理按关键词搬进「游戏」或「工具」，就等于收纳白做了，桌面还原时也找不到。
-   ★ 两道防线：id 不在 defaultIds 里（所以 auto 组那套逻辑不会选中它），
-   再加上这里**显式跳过** —— 哪天有人给这组补了 auto 标记也破不了。 */
-const STASH_GID = 'stash';
-
 function computeMoves(groups, rules, defaultIds) {
   const defaults = new Set(defaultIds || ['files', 'tools', 'dev', 'web', 'apps', 'dropped', 'scanned']);
   const moves = [];
   for (const g of (groups || [])) {
     if (!g || !Array.isArray(g.items)) continue;
-    if (g.id === STASH_GID) continue;                        // 桌面收纳永不整理
     if (!defaults.has(g.id) && g.auto !== true) continue;   // 自定义组不碰
     for (const it of g.items) {
       const c = classifyItem(it, rules);
@@ -232,6 +221,6 @@ function computeMoves(groups, rules, defaultIds) {
 }
 
 module.exports = {
-  BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE, SOFTWARE_GROUP, STASH_GID,
+  BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE, SOFTWARE_GROUP,
   parseRules, builtinRules, classifyItem, matchPath, computeMoves,
 };
