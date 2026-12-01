@@ -1961,6 +1961,7 @@ if (!app.requestSingleInstanceLock()) {
     //   ①「网站」前两项（Google / 百度） ②分组改名迁移（常用网站→网站、易语言→开发）
     //   ③「文件与目录」补系统位置（图片 / 视频） ④默认分组顺序（系统工具 / 桌面收纳 / 文件与目录）
     //   ⑤ Windows 自带工具的中文名（Calculator → 计算器）
+    //   ⑥ `.url` 项的 type（app→url，读文件拿真实地址）+ 游戏链接归「游戏」
     try {
       const c = store.load();
       const r = store.ensureWebOrder(c);
@@ -1968,7 +1969,8 @@ if (!app.requestSingleInstanceLock()) {
       const f = store.migrateFilesGroup(c);
       const o = store.ensureGroupOrder(c);
       const n = store.localizeToolNames(c);
-      if (r.changed || m.changed || f.changed || o.changed || n.changed) {
+      const u = store.normalizeUrlItems(c);
+      if (r.changed || m.changed || f.changed || o.changed || n.changed || u.changed) {
         store.save(c);
         if (r.added || r.moved) console.log('[migrate] 网站顺序已修正：' + r.note);
         else if (r.note) console.log('[migrate] ' + r.note);
@@ -1976,6 +1978,7 @@ if (!app.requestSingleInstanceLock()) {
         if (f.added) console.log('[migrate] 文件与目录：' + f.note);
         if (o.note) console.log('[migrate] 分组顺序：' + o.note);
         if (n.note) console.log('[migrate] 工具改名：' + n.note);
+        if (u.note) console.log('[migrate] 网址项修正：' + u.note);
       }
     } catch (e) {
       console.warn('[migrate] 迁移失败：', e.message);

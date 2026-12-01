@@ -69,10 +69,17 @@ function identityOf(it, resolved) {
   return `${type}|n:${String((it && it.name) || '').toLowerCase().trim()}`;
 }
 
-/** 挑一个"留着更合适"的：收藏 > 用过 > 直接指向 exe（不是 .lnk）> 建得早。 */
+/**
+ * 挑一个"留着更合适"的：收藏 > 用过 > 直接指向 exe（不是 .lnk）> 图标已提好 > 建得早。
+ * ★ 图标那条是 v2.0.21 补的：`.url` 项的 type 修好之后，它和原来的 `steam://` 项
+ *   变成同一个身份（能判重了），但其中一条可能只有 🌐 emoji、另一条已经提好了真实图标。
+ *   不留好图标那条，用户点完「清理重复项」会觉得图标"变差了"。
+ */
 function better(a, b) {
+  const hasImg = x => String((x && x.icon) || '').startsWith('data:image/');
   const score = x => (x.favorite ? 1e6 : 0) + (x.useCount || 0) * 10
     + (/\.(lnk|url)$/i.test(x.path || '') ? 0 : 100)
+    + (hasImg(x) ? 60 : 0)
     + (x.createdAt ? -x.createdAt / 1e9 : 0);
   return score(a) >= score(b) ? a : b;
 }
@@ -116,7 +123,7 @@ function collectItems(groups) {
       if (!it || !it.id) continue;
       out.push({
         id: it.id, groupId: g.id, groupName: g.name,
-        name: it.name, path: it.path, type: it.type,
+        name: it.name, path: it.path, type: it.type, icon: it.icon,
         favorite: !!it.favorite, useCount: it.useCount || 0, createdAt: it.createdAt || 0,
       });
     }

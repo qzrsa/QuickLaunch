@@ -307,7 +307,10 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
   const dt = Date.now() - t0;
   ok(items.length > 0, `扫到 ${items.length} 个候选（${dt}ms）`);
   ok(items.every(i => i.name && i.path && i.source), '每项含 name/path/source');
-  ok(items.every(i => i.type === 'app'), '类型统一为 app');
+  // ★ v2.0.21：`.url` 项现在是 url 类型（以前被当成"指向 .url 文件的程序"）
+  ok(items.every(i => i.type === 'app' || i.type === 'url'), '类型只有 app 与 url 两种');
+  ok(items.filter(i => /\.url$/i.test(i.path)).length === 0,
+    '★ 扫描结果里不该再有 path 指向 `.url` 文件的项 —— 都该解析成真实地址了');
   // ★ v2.0.17 起改判「真正要启动的东西」：目标 + 参数。
   //   按名字去重是错的 —— 两个不同程序同名（`Steam` 装了两份、`Microsoft Edge` 的主程序与
   //   带参数的快捷方式）会被误杀；反过来同一个程序挂两个名字（`爱奇艺` / `爱奇艺PC客户端`）又认不出来。
@@ -3837,7 +3840,8 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       const scanSrcW = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'scan.js'), 'utf8');
       ok(/require\('\.\/winname'\)/.test(scanSrcW) && /winname\.shouldRename/.test(scanSrcW),
         '★ 开始菜单扫描导入时就走 winname 判定（导入即中文，不用等迁移）');
-      ok(/name: zh \|\| name/.test(scanSrcW), '没命中表就保留原名（绝不变成空名字）');
+      ok(/const shown = zh \|\| name/.test(scanSrcW) && /name: shown/.test(scanSrcW),
+        '没命中表就保留原名（绝不变成空名字）');
 
       // ⑥ 侧栏顺序 = 配置里 groups 的数组顺序（渲染层不许自己再排一遍）
       //   否则 store 里费劲排好的「系统工具/桌面收纳/文件与目录」到界面上又乱了。
@@ -3848,6 +3852,100 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ 侧栏直接按 state.config.groups 的顺序铺（配置顺序就是看到的顺序）');
       ok(!/\.sort\(/.test(navBody),
         '★★ renderNav 里不许再 sort —— 一 sort 用户手动拖的顺序和 store 排的默认顺序都会被冲掉');
+    }
+
+    // —— v2.0.21：`.url` 的 type 判错（app → url）+ 游戏平台协议归「游戏」——
+    {
+      const cls = require('../src/lib/classify');
+      const dedupU = require('../src/lib/dedup');
+      const urlscU = require('../src/lib/urlshortcut');
+      const rulesU = cls.parseRules(JSON.stringify({ version: 1, rules: cls.BUILTIN_RULES }));
+
+      // ① 游戏平台协议不是「网站」
+      const G = '游戏';
+      const W = '网站';
+      ok(cls.classifyItem({ type: 'url', path: 'steam://rungameid/431960' }, rulesU).name === G,
+        '★★ steam://rungameid/… 归「游戏」（原来被「url→网站」一把抓进网站组，跟 Google 摆一起）');
+      ok(cls.classifyItem({ type: 'url', path: 'uplay://launch/123' }, rulesU).name === G, 'uplay:// 同理');
+      ok(cls.classifyItem({ type: 'url', path: 'fevergames://mygame/?gameId=63' }, rulesU).name === G,
+        'fevergames:// 同理（光·遇这种第三方平台启动链接）');
+      ok(cls.classifyItem({ type: 'url', path: 'https://store.steampowered.com/' }, rulesU).name === W,
+        '★ 但 http(s) 的 Steam 网页仍是「网站」—— 只认协议，不认主机名里的 steam 字样');
+      ok(cls.classifyItem({ type: 'url', path: 'mailto:someone@example.com' }, rulesU).name === W,
+        '★★ 不敢写成「非 http 就算游戏」：mailto: / ms-settings: / vscode:// 都不是游戏，仍归网站');
+      ok(cls.classifyItem({ type: 'url', path: 'ms-settings:display' }, rulesU).name === W, 'ms-settings: 同理');
+      ok(cls.classifyItem({ type: 'folder', path: 'steam://x' }, rulesU).name === '文件与目录',
+        'type 不是 url 时不受协议规则影响（文件夹还是文件夹）');
+
+      // ② 扫描导入必须解析 `.url`（否则 type 又变回 app）
+      const scanSrcU = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'scan.js'), 'utf8');
+      ok(/require\('\.\/urlshortcut'\)/.test(scanSrcU) && /urlsc\.readUrlShortcut/.test(scanSrcU),
+        '★ scan.js 自己解析 `.url`（走 urlshortcut，和 importer 那条路对齐）');
+      ok(/type: 'url'/.test(scanSrcU) && /_iconFile: sc\.iconFile/.test(scanSrcU),
+        '★ 解析成功就存 type=url + 真实地址，并把 IconFile 带出去提图标（否则退化成 🌐）');
+      ok(/function urlItemOf\(/.test(scanSrcU) && /if \(u\) \{ out\.push\(u\); continue; \}/.test(scanSrcU)
+        && /读不到 `URL=` 就退回当成文件处理/.test(scanSrcU),
+        '解析不到 URL= 就退回当文件处理（别把项改成打不开的东西）');
+      ok(/\.url\$\/i\.test\(String\(out\.path/.test(scanSrcU),
+        '★ 双层快捷方式：.lnk 的目标本身是 .url（Windows Kits 的文档快捷方式）→ 再解析一层');
+
+      // ③ 存量迁移：造真 .url 文件，验 type / path / 归位 / 幂等
+      const urlDir = path.join(TMP, 'urlfix');
+      fs.mkdirSync(urlDir, { recursive: true });
+      const goodUrl = path.join(urlDir, '方舟 生存飞升.url');
+      fs.writeFileSync(goodUrl, '[InternetShortcut]\r\nURL=steam://rungameid/2399830\r\nIconFile=C:\\x\\steam.ico\r\n', 'utf8');
+      const webUrl = path.join(urlDir, 'Git FAQs.url');
+      fs.writeFileSync(webUrl, '[InternetShortcut]\r\nURL=https://gitforwindows.org/faq\r\n', 'utf8');
+      const brokenUrl = path.join(urlDir, '坏掉的.url');
+      fs.writeFileSync(brokenUrl, 'this is not a shortcut\r\n', 'utf8');
+
+      const mkCfg = () => ({
+        settings: {},
+        groups: [
+          { id: 'web', name: '网站', items: [
+            { id: 'w1', name: '方舟 生存飞升', type: 'app', path: goodUrl, icon: 'data:image/png;base64,AAA' },
+            { id: 'w2', name: 'Git FAQs', type: 'app', path: webUrl },
+            { id: 'w3', name: '坏掉的', type: 'app', path: brokenUrl },
+            { id: 'w4', name: 'Google', type: 'url', path: 'https://www.google.com/' },
+          ] },
+          { id: 'game', name: '游戏', items: [] },
+          { id: 'stash', name: '桌面收纳', items: [
+            { id: 's1', name: '收纳里的游戏', type: 'url', path: 'steam://rungameid/111' },
+          ] },
+        ],
+      });
+
+      const uc = mkCfg();
+      const ur = store.normalizeUrlItems(uc);
+      const w = uc.groups.find(g => g.id === 'web');
+      const game = uc.groups.find(g => g.id === 'game');
+      ok(ur.changed === true && ur.fixed === 2, `★ 两条能读的 .url 被修好（实际修 ${ur.fixed} 条）`);
+      ok(!w.items.some(i => i.id === 'w1'), '★ 游戏链接从「网站」挪走了');
+      ok(game.items.some(i => i.id === 'w1'), '★ 挪到「游戏」组');
+      const moved = game.items.find(i => i.id === 'w1');
+      ok(moved.type === 'url' && moved.path === 'steam://rungameid/2399830',
+        '★ type 从 app 改成 url，path 换成真实地址');
+      ok(moved.icon === 'data:image/png;base64,AAA',
+        '★★ 已提取好的图标原样保留（不重提、不退化成 🌐）');
+      ok(moved.desc === 'steam', `空 desc 补成协议名（实际 ${moved.desc}）`);
+      const gitItem = uc.groups.reduce((a, g) => a.concat(g.items), []).find(i => i.id === 'w2');
+      ok(gitItem && gitItem.type === 'url' && gitItem.path === 'https://gitforwindows.org/faq',
+        '网页型 .url 也改成 url 类型（留在原组，等用户「一键整理」或手动挪）');
+      ok(gitItem.desc === 'gitforwindows.org', '网页型 desc 用主机名');
+      const broken = uc.groups.reduce((a, g) => a.concat(g.items), []).find(i => i.id === 'w3');
+      ok(broken && broken.type === 'app' && broken.path === brokenUrl,
+        '★★ 读不到 URL= 的项原样不动（转换必须基于真数据，不能凭空造个打不开的地址）');
+      ok(uc.groups.find(g => g.id === 'stash').items[0].id === 's1',
+        '★★ 「桌面收纳」组里的东西一个都不挪（那组等于桌面镜像，用户明确要求不参与整理）');
+      ok(store.normalizeUrlItems(uc).changed === false, '★ 只跑一次（urlTypeRev），幂等');
+
+      // ④ 「清理重复项」：图标已提好的那条优先留下
+      const imgItem = { id: 'i1', path: 'C:\\a.exe', type: 'app', icon: 'data:image/png;base64,AAA' };
+      const emoItem = { id: 'i2', path: 'C:\\a.exe', type: 'app', icon: '🌐' };
+      ok(dedupU.better(emoItem, imgItem) === imgItem,
+        '★ 图标已经提好的那条留下（不然用户点完去重会觉得图标变差了）');
+      ok(dedupU.collectItems([{ id: 'g', name: 'G', items: [imgItem] }])[0].icon === imgItem.icon,
+        '★ collectItems 要把 icon 带出去，否则 better() 根本看不到图标');
     }
 
     // —— v2.0.14 / v2.0.15：默认「文件与目录」含资源管理器那几个标准位置 ——

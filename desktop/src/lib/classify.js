@@ -6,7 +6,8 @@
  * 其余（file 等）落「拖入的快捷方式」。
  *
  * 判定顺序（越靠前越确定，命中即返回）：
- *   1. 类型规则 —— url→网站、folder→文件与目录、script→开发（和路径无关，100% 确定）
+ *   1. 类型规则 —— url→网站（游戏平台协议除外，见下）、folder→文件与目录、script→开发
+ *      ★ v2.0.21：`steam://` / `uplay://` 这类**游戏平台协议**归「游戏」，不归「网站」
  *   2. 开发扩展名 —— .e/.ec（易语言源文件）→ 开发
  *   3. 文档扩展名 —— txt/ini/word/pdf/xml/json/lua… → 文本文档
  *   4. 系统目录 —— System32 / SystemApps，或 .msc/.cpl → 系统工具
@@ -71,6 +72,14 @@ const SYS_EXE = [
    允许中间还有层级 —— `Programs\Accessories\System Tools\Character Map.lnk`。 */
 const SYS_MENU_DIR = /\/start menu\/programs\/(?:[^/]+\/)*(accessories|administrative tools|system tools|accessibility|windows powershell|windows administrative tools|附件|管理工具|系统工具|轻松使用)\//;
 
+/* ★ v2.0.21：游戏平台协议。
+   `steam://rungameid/431960` 这类项 type 是 url，原来被第 1 条「url→网站」一把抓走，
+   于是「方舟 生存飞升」「七日世界」这些游戏全跑到「网站」组，跟 Google / 百度 摆在一起。
+   它们其实是**游戏启动链接**，该归「游戏」。
+   ★ 只认白名单里的游戏平台协议，不敢写成「非 http 就算游戏」——
+     `mailto:` / `ms-settings:` / `vscode://` 之类同样不是网址，但它们不是游戏。 */
+const GAME_PROTO = /^(?:steam|uplay|ubisoft|origin2?|epic|com\.epicgames\.launcher|battlenet|blizzard|goggalaxy|gog|rockstar|eadesktop|wegame|fevergames|xbox|ms-gamingoverlay|hoyoplay|hoyoverse|playstation|nintendo|ea):\/\//i;
+
 /* 文档类文件：扩展名是确定性信号（和路径无关），txt/ini/word/markdown/pdf/办公表格 等归「文本文档」。
    与「系统工具」同级，都是不用猜的硬规则。 */
 const DOC_GROUP = { name: '文本文档', icon: '📄' };
@@ -102,6 +111,7 @@ const DEV_EXE = ['ve.exe', 'e.exe'];
 /* 拿不准的软件（.exe 等 app 类型）→ 落「软件」组。v2.0.0 新增：普通软件有了明确落点，
    不用再挤「拖入的快捷方式」。 */
 const SOFTWARE_GROUP = { name: '软件', icon: '🚀' };
+const GAME_GROUP = { name: '游戏', icon: '🎮' };
 
 /** 校验并解析云端分类表。结构不对返回 null（调用方退回缓存/内置表）。 */
 function parseRules(jsonText) {
@@ -142,7 +152,11 @@ function classifyItem(item, rules) {
   const type = item.type || 'app';
 
   // 1) 类型规则：与路径无关，最确定
-  if (TYPE_GROUP[type]) return TYPE_GROUP[type];
+  //    ★ v2.0.21 例外：游戏平台协议的 url 归「游戏」，不归「网站」（见 GAME_PROTO）
+  if (TYPE_GROUP[type]) {
+    if (type === 'url' && GAME_PROTO.test(String(item.path || '').trim())) return GAME_GROUP;
+    return TYPE_GROUP[type];
+  }
 
   const raw = String(item.path || '').trim();
   if (!raw) return null;
@@ -221,6 +235,7 @@ function computeMoves(groups, rules, defaultIds) {
 }
 
 module.exports = {
-  BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE, SOFTWARE_GROUP,
+  BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE,
+  SOFTWARE_GROUP, GAME_GROUP, GAME_PROTO,
   parseRules, builtinRules, classifyItem, matchPath, computeMoves,
 };

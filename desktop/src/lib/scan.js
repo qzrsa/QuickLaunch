@@ -9,6 +9,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const importer = require('./importer');
 const winname = require('./winname');
+const urlsc = require('./urlshortcut');
 
 const SKIP_WORDS = ['卸载', 'uninstall', 'readme', '帮助', 'help', '文档', 'docs',
   'license', '许可', 'changelog', '更新日志', '官方网站', 'website', '网址',
@@ -17,6 +18,28 @@ const SKIP_WORDS = ['卸载', 'uninstall', 'readme', '帮助', 'help', '文档',
 const cache = { ts: 0, data: [] };
 
 /* ------------------------------------------------ 开始菜单 */
+
+/**
+ * 把一个 `.url` 文件读成「网址项」。读不到 `URL=` 返回 null（调用方退回当文件处理）。
+ *
+ * ★★ v2.0.21：`.url` 是「Internet 快捷方式」，里面存的是**真实地址**
+ *   （`URL=steam://rungameid/431960`）。以前扫描完全没解析，把它当成
+ *   「指向一个 .url 文件的程序」导进来：type 判成 app、path 是文件路径。后果有两条 ——
+ *     ① 和已有的 url 项认不出是同一个（同一款游戏两条，一条在「游戏」、`steam://` 那条在「网站」），
+ *        「清理重复项」也清不掉（判重身份里带 type 和路径）；
+ *     ② `steam://` 那种被当成普通网址分类。
+ *   `importer.buildItems`（拖入那条路）一直是解析的，现在两边判定对齐。
+ *   `_iconFile` 带出去给主进程提图标，否则这些项会退化成 🌐。
+ */
+function urlItemOf(file, name) {
+  const sc = urlsc.readUrlShortcut(file, { fs });
+  const url = sc ? urlsc.normalizeUrl(sc.url) : '';
+  if (!url) return null;
+  return {
+    name, path: url, type: 'url', source: '开始菜单',
+    desc: urlsc.descForUrl(url), _iconFile: sc.iconFile || '',
+  };
+}
 
 function walk(dir, root, depth, out) {
   if (depth > 3) return;
@@ -36,7 +59,14 @@ function walk(dir, root, depth, out) {
       // ★ 开始菜单里的系统工具是 .lnk，文件名是英文（Calculator / Task Manager）——
       //   导入前先换成中文名，否则「系统工具」组里全是看不懂的英文（v2.0.20）
       const zh = winname.shouldRename({ name, path: full }) ? winname.zhName(name) : null;
-      out.push({ name: zh || name, path: full, type: 'app', source: '开始菜单' });
+      const shown = zh || name;
+
+      if (low.endsWith('.url')) {
+        const u = urlItemOf(full, shown);
+        if (u) { out.push(u); continue; }
+        // 读不到 `URL=` 就退回当成文件处理（至少双击还能打开）
+      }
+      out.push({ name: shown, path: full, type: 'app', source: '开始菜单' });
     }
   }
 }
@@ -153,9 +183,16 @@ async function scan(force = false) {
   const menuKeys = new Set();
   for (const it of menu) {
     const r = resolved.get(it.path);
-    const out = (r && r.target)
+    let out = (r && r.target)
       ? { name: it.name, path: r.target, type: 'app', source: '开始菜单', args: r.args || '', cwd: r.cwd || '' }
       : it;
+    // ★★ 双层快捷方式：`.lnk` 的目标本身是个 `.url`（Windows Kits 的文档快捷方式就是这么做的）。
+    //   只解析一层的话，path 会停在 `.url` 文件上、type 还是 app —— 又是"指向文件的程序"。
+    //   再解析一层拿到真地址，这类项才会和 `steam://` / `https://` 那批同台判重。
+    if (/\.url$/i.test(String(out.path || ''))) {
+      const u = urlItemOf(out.path, out.name);
+      if (u) out = u;
+    }
     const key = `${String(out.path).toLowerCase()}|${String(out.args || '').toLowerCase()}`;
     if (menuKeys.has(key)) continue;
     menuKeys.add(key);

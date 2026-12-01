@@ -10,6 +10,8 @@ const crypto = require('crypto');
 const { app } = require('electron');
 const resolveLib = require('./resolve');
 const winname = require('./winname');
+const urlsc = require('./urlshortcut');
+const classify = require('./classify');
 
 const PALETTE = ['#3b6cf6', '#7c5cff', '#12b886', '#ff8a3d',
   '#f2506e', '#14b8c4', '#f0b429', '#8b8f9a'];
@@ -684,10 +686,75 @@ function localizeToolNames(cfg) {
   return out;
 }
 
+/* ---------------------------------------------- `.url` 项的 type 修正（v2.0.21） */
+
+/**
+ * 开始菜单里的 `.url`（Internet 快捷方式）以前被当成「指向 .url 文件的程序」导进来：
+ * `type: 'app'`、`path: '…\方舟 生存飞升.url'`。但文件里存的是 `URL=steam://rungameid/2399830` ——
+ * 它其实是个**网址**。type 判错的直接后果是同一款游戏两条记录：
+ *   一条 `app|…\xxx.url`（在「游戏」组），一条 `url|steam://rungameid/…`（在「网站」组），
+ * 而判重身份里带 type 和路径，两条永远认不出是同一个，「清理重复项」也就清不掉。
+ *
+ * 这里一次性把已有的 `.url` 项改成 `type: 'url'` + 真实地址（`scan.js` 导入侧已同步修好）。
+ * ★ 读不到 `URL=` / 文件已删的项原样不动 —— 转换必须基于真数据，不能凭空造地址。
+ * ★ 图标不重提：项里已提取好的 `icon`（dataURL）原样保留，转换后不会退化成 🌐。
+ * ★ `desc` 只在原来为空时才补，不覆盖用户自己写的说明。
+ */
+const URL_TYPE_REV = 1;
+
+function normalizeUrlItems(cfg) {
+  const out = { changed: false, fixed: 0, moved: 0, note: '' };
+  if (!cfg || typeof cfg !== 'object') return out;
+  if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
+  if (Number(cfg.settings.urlTypeRev || 0) >= URL_TYPE_REV) return out;
+  cfg.settings.urlTypeRev = URL_TYPE_REV;
+
+  for (const g of (cfg.groups || [])) {
+    for (const it of (g && g.items) || []) {
+      if (!it || it.type !== 'app') continue;
+      if (!/\.url$/i.test(String(it.path || ''))) continue;
+      const sc = urlsc.readUrlShortcut(it.path);
+      const url = sc ? urlsc.normalizeUrl(sc.url) : '';
+      if (!url) continue;                     // 读不到就保持原样，别把项改成打不开的东西
+      it.type = 'url';
+      it.path = url;
+      if (!it.desc) it.desc = urlsc.descForUrl(url);
+      out.fixed++;
+    }
+  }
+
+  // 归位：游戏平台协议（steam:// …）本该在「游戏」，之前全被「url→网站」抓进了「网站」。
+  // ★ 只搬这一种、只搬「不在游戏组」的项；其它分类偏差留给用户点「一键整理」。
+  // ★ 绝不碰「桌面收纳」组（用户明确要求：那组等于桌面镜像，已经分过一次类了）。
+  const gameGid = ((cfg.groups || []).find(x => x && x.name === '游戏' && x.id !== 'stash') || {}).id;
+  if (gameGid && classify.GAME_PROTO) {
+    for (const g of (cfg.groups || [])) {
+      if (!g || g.id === 'stash' || g.id === gameGid) continue;
+      const stay = [];
+      for (const it of (g.items || [])) {
+        const isGameUrl = it && it.type === 'url' && classify.GAME_PROTO.test(String(it.path || '').trim());
+        if (isGameUrl) {
+          const dst = (cfg.groups || []).find(x => x && x.id === gameGid);
+          if (dst) { (dst.items || (dst.items = [])).push(it); out.moved++; continue; }
+        }
+        stay.push(it);
+      }
+      g.items = stay;
+    }
+  }
+
+  out.changed = out.fixed > 0 || out.moved > 0;
+  const bits = [];
+  if (out.fixed) bits.push(`${out.fixed} 个 .url 快捷方式改成真实网址`);
+  if (out.moved) bits.push(`${out.moved} 个游戏链接从「网站」挪到「游戏」`);
+  if (bits.length) out.note = bits.join('，');
+  return out;
+}
+
 module.exports = {
   init, load, save, annotate, defaultConfig, buildGroups, ensureGroup, ensureGroupByName, restoreDefaults,
-  ensureWebOrder, migrateGroups, migrateFilesGroup, ensureGroupOrder, localizeToolNames,
-  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, TOP_ORDER,
+  ensureWebOrder, migrateGroups, migrateFilesGroup, ensureGroupOrder, localizeToolNames, normalizeUrlItems,
+  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, URL_TYPE_REV, TOP_ORDER,
   expandEnv, pathExists, itemOk, uid, newItem,
   configDir, configFile, PALETTE,
 };
