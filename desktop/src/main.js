@@ -17,6 +17,7 @@ const menus = require('./lib/menus');
 const importer = require('./lib/importer');
 const classify = require('./lib/classify');
 const desktopwatch = require('./lib/desktopwatch');
+const stash = require('./lib/stash');
 const updater = require('./lib/updater');
 const { imageFileToDataUrl, fileDefaultIconToDataUrl, urlIconFileToDataUrl, isImageIcon, bufferToIconDataUrl } = require('./lib/icon');
 const urlsc = require('./lib/urlshortcut');
@@ -175,13 +176,34 @@ const PERF_PROBE = process.argv.includes('--perf-probe');
 // 为什么不能只靠 --import-probe：那个是渲染层自己捏 DataTransfer + uri-list，
 // 根本碰不到 webUtils.getPathForFile() 那一段 —— 而"拖图标进来没反应"恰恰最可能坏在那里。
 const DROP_PROBE = !app.isPackaged && process.argv.includes('--drop-probe');
+// 开发期自检：--stash-probe 打开设置、滚到「桌面收纳」，打印 info 并截图。
+// ★ 只读：绝不点「收纳」，桌面上的真图标一个都不动。
+const STASH_PROBE = !app.isPackaged && process.argv.includes('--stash-probe');
+if (STASH_PROBE) {
+  // 造一个假桌面（含一个文件夹、一个 txt、一个 .url、一个 desktop.ini 当干扰），
+  // 探针全程在这个目录上跑 —— 用户真实桌面上的图标一个都不动。
+  try {
+    const base = path.join(ROOT, '.tmpdata', 'stash-probe');
+    fs.rmSync(base, { recursive: true, force: true });
+    const desk = path.join(base, 'desktop');
+    fs.mkdirSync(path.join(desk, '一个文件夹'), { recursive: true });
+    fs.writeFileSync(path.join(desk, '一个文件夹', 'inner.txt'), 'inner', 'utf8');
+    fs.writeFileSync(path.join(desk, '我的报告.txt'), 'hello', 'utf8');
+    fs.writeFileSync(path.join(desk, '示例网址.url'), '[InternetShortcut]\r\nURL=https://example.com/\r\n', 'utf8');
+    fs.writeFileSync(path.join(desk, 'desktop.ini'), '', 'utf8');
+    process.env.QL_DESKTOP_DIR = desk;
+    process.env.QL_STASH_DIR = path.join(base, 'stash');
+  } catch (e) {
+    console.warn('[stash-probe] 造测试桌面失败：', e.message);
+  }
+}
 
 // ★ 任何自检都不许联网：探针必须可重复、可离线。一次真实请求就会让它变成"看运气"。
 //   所以启动时的静默检查只在**没有**任何探针时才会跑。
 // ★★ 加新探针时把这个常量一起改 —— 漏了的话新探针会带上一次不确定的网络请求。
 const ANY_PROBE = !!SHOT || MENU_PROBE || IMPORT_PROBE || DRAG_PROBE || GROUP_PROBE
   || INFO_PROBE || RAIL_PROBE || SELECT_PROBE || SECOND_PROBE || UPDATE_PROBE || PERF_PROBE
-  || DROP_PROBE;
+  || DROP_PROBE || STASH_PROBE;
 
 /** 启动后多久才去静默检查更新。★ 刻意晚一点：启动那一刻最该做的事是把窗口画出来，
  *  而不是抢带宽；而且更新是"知道了就行"的信息，晚 8 秒没有任何损失。 */
@@ -512,27 +534,33 @@ function refreshClassifyRules() {
   } catch { /* noop */ }
 }
 
-/** 一键整理前落一份**完整配置**备份，撤销就是把它写回去。写不出调用方整批放弃。 */
-function writeClassifyBackup(cfg) {
+/** 一键整理 / 桌面收纳前落一份**完整配置**备份，撤销就是把它写回去。写不出调用方整批放弃。 */
+function writeConfigBackup(cfg, tag = 'classify') {
   const d = new Date();
   const p2 = n => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`
     + `-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   const dir = path.join(dataLocation.dir, 'backup');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `classify-${stamp}.json`);
+  const file = path.join(dir, `${tag}-${stamp}.json`);
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
-  pruneClassifySnaps();
+  pruneConfigSnaps(tag);
   return file;
 }
 
-/** 整理快照最多保留 N 份，超出按 mtime 从旧到新删（v2.0.5）。 */
-const MAX_CLASSIFY_SNAPS = 10;
-function pruneClassifySnaps() {
+/** 一键整理的备份（老名字，调用方还在用）。 */
+function writeClassifyBackup(cfg) {
+  return writeConfigBackup(cfg, 'classify');
+}
+
+/** 同一类快照最多保留 N 份，超出按 mtime 从旧到新删（v2.0.5）。 */
+const MAX_CONFIG_SNAPS = 10;
+function pruneConfigSnaps(tag = 'classify') {
   const dir = path.join(dataLocation.dir, 'backup');
+  const prefix = tag + '-';
   try {
     const files = fs.readdirSync(dir)
-      .filter(f => f.startsWith('classify-') && f.endsWith('.json'))
+      .filter(f => f.startsWith(prefix) && f.endsWith('.json'))
       .map(f => {
         const file = path.join(dir, f);
         let mtime = 0;
@@ -540,7 +568,7 @@ function pruneClassifySnaps() {
         return { file, mtime };
       })
       .sort((a, b) => b.mtime - a.mtime);
-    for (const f of files.slice(MAX_CLASSIFY_SNAPS)) {
+    for (const f of files.slice(MAX_CONFIG_SNAPS)) {
       try { fs.unlinkSync(f.file); } catch { /* noop */ }
     }
   } catch { /* 目录还不存在 = 没有快照可删 */ }
@@ -648,7 +676,7 @@ function createWindow() {
   // 由渲染层在准确时刻主动触发（主进程自己掐 setTimeout 会被节流/漂移）。
   // ★ 加新探针时**必须把它的名字加进这个条件**，否则 ql:probe-shot 根本没注册，
   //   渲染层会报 "No handler registered for 'ql:probe-shot'"，探针等于白跑。
-  if (DRAG_PROBE || GROUP_PROBE || INFO_PROBE || RAIL_PROBE || SELECT_PROBE || SECOND_PROBE || UPDATE_PROBE || PERF_PROBE || IMPORT_PROBE) {
+  if (DRAG_PROBE || GROUP_PROBE || INFO_PROBE || RAIL_PROBE || SELECT_PROBE || SECOND_PROBE || UPDATE_PROBE || PERF_PROBE || IMPORT_PROBE || STASH_PROBE) {
     // 打包态下 ROOT 在 asar 内部，写不进去 —— 逐级找一个能写的目录，
     // 免得探针"静默失败"让人以为没问题。
     const shotBase = (() => {
@@ -1443,6 +1471,141 @@ function registerIpc() {
     return { ok: true, ...res, skipped: r.skipped, failed: r.failed, truncated: r.truncated || 0 };
   });
 
+  /* ---------------- 桌面收纳 ----------------
+   * 把桌面上的图标整批挪进一个文件夹（默认 `<主目录>\桌面收纳`），桌面就干净了；
+   * 搬走的东西同时作为启动项收进「桌面收纳」分组，照样能从这儿启动。
+   * 三条不许省：
+   *   ① 只搬不删 —— 任何一项失败只跳过它，不半途删东西；
+   *   ② 目标重名自动 `名字 (2).ext`，绝不覆盖；
+   *   ③ 先备份整份配置；还原时按这次记下的 item id 把启动项一并撤掉。
+   * ★ 收纳目录不能放程序目录：卸载安装版会连 data\ 一起删，桌面图标就真丢了。
+   */
+  const stashDirOf = cfg => {
+    // 探针用：临时桌面/收纳目录，绝不碰用户真实桌面（仅非打包态认这个环境变量）
+    if (!app.isPackaged && process.env.QL_STASH_DIR) return process.env.QL_STASH_DIR;
+    const custom = String((cfg.settings && cfg.settings.stashDir) || '').trim();
+    return custom || stash.defaultDir(app.getPath('home'));
+  };
+  const desktopDirOf = () => {
+    if (!app.isPackaged && process.env.QL_DESKTOP_DIR) return process.env.QL_DESKTOP_DIR;
+    return app.getPath('desktop');
+  };
+
+  ipcMain.handle('ql:stash:info', () => {
+    try {
+      const cfg = store.load();
+      const dir = stashDirOf(cfg);
+      const desktop = desktopDirOf();
+      const p = stash.plan(desktop, fs);
+      return {
+        ok: true, dir, desktop,
+        count: p.names.length,
+        names: p.names.slice(0, 60),
+        more: Math.max(0, p.names.length - 60),
+        inStash: stash.listEntries(dir, fs).length,
+      };
+    } catch (e) {
+      return { ok: false, msg: e.message };
+    }
+  });
+
+  ipcMain.handle('ql:stash:pick', async () => {
+    const cfg = store.load();
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择收纳目录',
+      defaultPath: stashDirOf(cfg),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    cfg.settings.stashDir = r.filePaths[0];
+    store.save(cfg);
+    return { ok: true, dir: r.filePaths[0] };
+  });
+
+  ipcMain.handle('ql:stash:run', async () => {
+    try {
+      const cfg = store.load();
+      const dir = stashDirOf(cfg);
+      const desktop = desktopDirOf();
+      const p = stash.plan(desktop, fs);
+      if (!p.names.length) return { ok: true, moved: 0, added: 0, dir, msg: '桌面已经是干净的了' };
+
+      let backup = '';
+      try { backup = writeConfigBackup(cfg, 'stash'); }
+      catch (e) { return { ok: false, msg: '备份没写成，已放弃这次收纳：' + e.message }; }
+
+      const r = stash.moveEntries(desktop, dir, p.names, { fs });
+      if (!r.moved.length) {
+        return { ok: false, msg: '一个都没搬成功：' + ((r.failed[0] && r.failed[0].reason) || '未知原因'), dir, failed: r.failed };
+      }
+
+      // 收进「桌面收纳」分组（固定 id：既不会被智能分类搬走，也不会跟默认组撞名）
+      store.ensureGroup(cfg, 'stash', '桌面收纳', '🗂️', 5);
+      let added = 0;
+      try {
+        const built = await importer.buildItems({ paths: r.moved.map(m => m.to), existing: cfg.groups.flatMap(g => g.items || []) });
+        if (built.items.length) {
+          const fin = await finalizeImport(cfg, built, { groupId: 'stash' });
+          added = fin.added || 0;
+          // 记下这次收进来的 item id，还原桌面时据此撤掉对应的启动项
+          cfg.settings.stashIds = (cfg.settings.stashIds || []).concat(fin.ids.map(x => x.id));
+          store.save(cfg);
+        }
+      } catch (e) {
+        // 搬成功了但落库失败：桌面已经干净了，别把这次操作说成"失败"，只提示少了哪些
+        console.warn('[stash] 收纳成功但导入启动项失败：', e.message);
+      }
+
+      buildTray();
+      try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+      return {
+        ok: true, moved: r.moved.length, added, failed: r.failed, dir, backup,
+        skipped: p.skipped.length,
+      };
+    } catch (e) {
+      return { ok: false, msg: e.message };
+    }
+  });
+
+  ipcMain.handle('ql:stash:restore', () => {
+    try {
+      const cfg = store.load();
+      const dir = stashDirOf(cfg);
+      const desktop = desktopDirOf();
+      const names = stash.listEntries(dir, fs);
+      const r = stash.moveEntries(dir, desktop, names, { fs });
+
+      // 撤掉这次收纳收进来的启动项（按 id，精确；用户后来自己整理过也不会误删别的）
+      const ids = new Set(Array.isArray(cfg.settings.stashIds) ? cfg.settings.stashIds : []);
+      let removed = 0;
+      if (ids.size) {
+        for (const g of cfg.groups) {
+          if (!Array.isArray(g.items)) continue;
+          const keep = g.items.filter(it => {
+            if (it && ids.has(it.id)) { removed++; return false; }
+            return true;
+          });
+          g.items = keep;
+        }
+        cfg.settings.stashIds = [];
+      }
+      // 空了的「桌面收纳」分组一并撤掉（用户自己往里加过东西就留着）
+      const sg = cfg.groups.find(g => g && g.id === 'stash');
+      if (sg && Array.isArray(sg.items) && sg.items.length === 0) {
+        const i = cfg.groups.indexOf(sg);
+        if (i >= 0) cfg.groups.splice(i, 1);
+      }
+      store.save(cfg);
+
+      buildTray();
+      try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+      return { ok: true, moved: r.moved.length, removed, failed: r.failed };
+    } catch (e) {
+      return { ok: false, msg: e.message };
+    }
+  });
+
+
   /* 一键智能分类整理（设置 → 启动项维护）。
      ★ dryRun 只算不写盘，给「预览」用；真执行先备份整份配置，可撤销。 */
   ipcMain.handle('ql:classify:all', (_e, opts) => {
@@ -1701,6 +1864,12 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     createWindow();
     createTray();
+    if (STASH_PROBE) {
+      // 只读自检：设置面板滚到「桌面收纳」、打印 info、截一张图，然后正常退出
+      win.webContents.once('did-finish-load', () => {
+        setTimeout(() => { try { win.webContents.send('ql:stash-probe'); } catch { /* noop */ } }, 700);
+      });
+    }
 
     const cfg = store.load();
     if (cfg.settings.hotkeyEnabled) {

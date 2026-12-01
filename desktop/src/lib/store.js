@@ -90,6 +90,7 @@ function buildGroups() {
         newItem('视频', '🎬', 'folder', path.join(home, 'Videos'), { desc: 'Videos' }),
         newItem('工作区', '🧰', 'folder', 'D:\\WorkBuddy', { desc: 'D:\\WorkBuddy' }),
         newItem('本机磁盘', '💽', 'cmd', 'explorer.exe "shell:MyComputerFolder"', { desc: '资源管理器 · 此电脑' }),
+        newItem('回收站', '🗑️', 'cmd', 'explorer.exe "shell:RecycleBinFolder"', { desc: '资源管理器 · 回收站' }),
       ]),
     },
     {
@@ -197,6 +198,9 @@ function defaultConfig() {
       // 桌面同步的过滤：false（默认）= 只认 .lnk/.url/.exe 等快捷方式与程序、
       //   跳过隐藏/临时文件；true = 不过滤，桌面任何新增文件（含 desktop.ini/Thumbs.db/临时）都收。
       desktopWatchAll: false,
+      // 桌面收纳目录：把桌面图标整批挪到哪儿。空 = 主目录下的「桌面收纳」（首次收纳时算出来存进来）。
+      // ★ 不放程序目录：卸载安装版会连 data\ 一起删，桌面图标就真丢了。
+      stashDir: '',
     },
     groups: buildGroups(),
   };
@@ -530,23 +534,24 @@ function migrateGroups(cfg) {
   return out;
 }
 
-/* ---------------------------------------------- 「文件与目录」补系统位置（v2.0.14） */
+/* ---------------------------------------------- 「文件与目录」补系统位置（v2.0.14 / v2.0.15） */
 
 /**
- * 一次性给「文件与目录」补齐资源管理器左侧那几个标准位置（图片 / 视频）。
+ * 一次性给「文件与目录」补齐资源管理器左侧那几个标准位置（图片 / 视频 / 回收站）。
  *
  * ★ 同 Web 顺序一样：光改 `buildGroups()` 只对新装生效，老配置落盘后再不看默认值。
- *   开关 `settings.filesRev`（rev 1）——只跑一次。
+ *   开关 `settings.filesRev` —— 只跑一次（v2.0.14=rev1 补图片/视频；v2.0.15=rev2 补回收站）。
  * 规则：
  *   - 已有同路径（不分大小写）→ 不动（用户自己加过就不重复加）
- *   - 插在「文档」后面，没有「文档」就追加到末尾
+ *   - 每项各自指定「插在谁后面」（`after`），锚点找不到就追加到末尾
  *   - 只碰 files 这一组，其余组与用户自建项一个都不动
  */
-const FILES_REV = 1;
+const FILES_REV = 2;
 
 const FILES_EXTRA = [
-  { name: '图片', icon: '🖼️', dir: 'Pictures', desc: 'Pictures' },
-  { name: '视频', icon: '🎬', dir: 'Videos', desc: 'Videos' },
+  { name: '图片', icon: '🖼️', dir: 'Pictures', desc: 'Pictures', after: '文档' },
+  { name: '视频', icon: '🎬', dir: 'Videos', desc: 'Videos', after: '图片' },
+  { name: '回收站', icon: '🗑️', cmd: 'explorer.exe "shell:RecycleBinFolder"', desc: '资源管理器 · 回收站', after: '本机磁盘' },
 ];
 
 function migrateFilesGroup(cfg, homeDir) {
@@ -568,20 +573,19 @@ function migrateFilesGroup(cfg, homeDir) {
   const home = homeDir || app.getPath('home');
   const seen = new Set(g.items.filter(Boolean).map(i => String(i.path || '').toLowerCase()));
 
-  const fresh = [];
   for (const e of FILES_EXTRA) {
-    const p = path.join(home, e.dir);
+    const p = e.cmd || path.join(home, e.dir);
     if (seen.has(p.toLowerCase())) continue;
     seen.add(p.toLowerCase());
-    fresh.push(newItem(e.name, e.icon, 'folder', p, { desc: e.desc }));
+    const it = e.cmd
+      ? newItem(e.name, e.icon, 'cmd', e.cmd, { desc: e.desc })
+      : newItem(e.name, e.icon, 'folder', p, { desc: e.desc });
+    const anchorIdx = g.items.findIndex(i => i && i.name === e.after);
+    const at = anchorIdx >= 0 ? anchorIdx + 1 : g.items.length;
+    g.items.splice(at, 0, it);
+    out.added++;
   }
-  if (!fresh.length) { out.note = '已经有了，不用补'; return out; }
-
-  const docIdx = g.items.findIndex(i => i && i.name === '文档');
-  const at = docIdx >= 0 ? docIdx + 1 : g.items.length;
-  g.items.splice(at, 0, ...fresh);
-  out.added = fresh.length;
-  out.note = `新增 ${out.added} 项系统位置`;
+  out.note = out.added ? `新增 ${out.added} 项系统位置` : '已经有了，不用补';
   return out;
 }
 

@@ -11,7 +11,7 @@ try { webUtils = require('electron').webUtils; } catch { /* 老版本或沙箱�
 // ★ 主进程 webContents.send 的**每一个**频道都必须在这里登记，否则 API.on 会静默
 //   返回一个空函数：探针看起来"跑了"，其实渲染层一个字都没收到（perf-probe 栽过）。
 //   smoke.js 有一条断言会拿 main.js 里所有 send('ql:…') 跟这张表逐一对账。
-const EVENTS = ['ql:win-state', 'ql:focus-search', 'ql:config-changed', 'ql:settings-changed', 'ql:menu-probe', 'ql:import-probe', 'ql:import-progress', 'ql:drag-probe', 'ql:group-probe', 'ql:info-probe', 'ql:rail-probe', 'ql:select-probe', 'ql:second-instance', 'ql:second-probe', 'ql:update-state', 'ql:update-available', 'ql:update-probe', 'ql:perf-probe'];
+const EVENTS = ['ql:win-state', 'ql:focus-search', 'ql:config-changed', 'ql:settings-changed', 'ql:menu-probe', 'ql:import-probe', 'ql:import-progress', 'ql:drag-probe', 'ql:group-probe', 'ql:info-probe', 'ql:rail-probe', 'ql:select-probe', 'ql:second-instance', 'ql:second-probe', 'ql:update-state', 'ql:update-available', 'ql:update-probe', 'ql:perf-probe', 'ql:stash-probe'];
 
 contextBridge.exposeInMainWorld('ql', {
   /* 配置 */
@@ -56,6 +56,12 @@ contextBridge.exposeInMainWorld('ql', {
   classifyAll: opts => ipcRenderer.invoke('ql:classify:all', opts),
   classifyUndo: backupFile => ipcRenderer.invoke('ql:classify:undo', backupFile),
   classifyList: () => ipcRenderer.invoke('ql:classify:list'),
+
+  /* 桌面收纳 */
+  stashInfo: () => ipcRenderer.invoke('ql:stash:info'),
+  stashPick: () => ipcRenderer.invoke('ql:stash:pick'),
+  stashRun: () => ipcRenderer.invoke('ql:stash:run'),
+  stashRestore: () => ipcRenderer.invoke('ql:stash:restore'),
 
   /* dev 自检：由渲染层在"准确的时刻"触发截图（主进程定时器会被节流/漂移，不可靠） */
   probeShot: name => ipcRenderer.invoke('ql:probe-shot', name),

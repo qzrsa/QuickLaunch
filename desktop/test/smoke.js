@@ -3607,8 +3607,10 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '★ 云端分类表挂在仓库 main 分支（改表 push 即生效，不绑版本）');
     ok(/function loadClassifyRules/.test(mainSrcC) && /function refreshClassifyRules/.test(mainSrcC),
       '读缓存 + 后台拉取 各有一份实现');
-    ok(/function writeClassifyBackup/.test(mainSrcC) && /classify-\$\{stamp\}\.json/.test(mainSrcC),
-      '一键整理前先备份整份配置到 data/backup/classify-*');
+    ok(/function writeConfigBackup\(cfg, tag = 'classify'\)/.test(mainSrcC)
+      && /\$\{tag\}-\$\{stamp\}\.json/.test(mainSrcC)
+      && /function writeClassifyBackup[\s\S]{0,120}writeConfigBackup\(cfg, 'classify'\)/.test(mainSrcC),
+      '一键整理前先备份整份配置到 data/backup/classify-*（收纳共用一份实现，按 tag 分文件）');
     ok(/smartClassify !== false && !groupId/.test(mainSrcC),
       '★ 只在「没指定落点」时才智能分类（显式拖到分组/侧栏 = 有明确意图，不猜）');
     ok(/classify\.classifyItem\(created, classifyRules\)/.test(mainSrcC)
@@ -3624,8 +3626,8 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '★ 执行整理按 itemIds 过滤（只动勾选的项）');
     ok(/ipcMain\.handle\('ql:classify:list'/.test(mainSrcC) && /startsWith\('classify-'\)/.test(mainSrcC),
       '★ 主进程暴露整理快照列表 classify:list');
-    ok(/MAX_CLASSIFY_SNAPS/.test(mainSrcC) && /files\.slice\(MAX_CLASSIFY_SNAPS\)/.test(mainSrcC),
-      '★ 整理快照最多保留 10 份，超出删最旧（v2.0.5）');
+    ok(/MAX_CONFIG_SNAPS/.test(mainSrcC) && /files\.slice\(MAX_CONFIG_SNAPS\)/.test(mainSrcC),
+      '★ 配置快照（整理/收纳）最多保留 10 份，超出删最旧（v2.0.5）');
     ok(/ipcMain\.handle\('ql:classify:undo'/.test(mainSrcC)
       && /startsWith\('classify-'\)/.test(mainSrcC),
       '撤销只认 data/backup 下的 classify-* 文件，别的不放行');
@@ -3682,7 +3684,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '重复组的项并入了默认 apps 组');
     }
 
-    // —— v2.0.14：默认「文件与目录」含资源管理器那几个标准位置 ——
+    // —— v2.0.14 / v2.0.15：默认「文件与目录」含资源管理器那几个标准位置 ——
     {
       const FAKE_HOME = 'C:\\Users\\Tester';
       // buildGroups 会 keep() 掉本机不存在的目录（测试机未必有 Pictures/Videos），
@@ -3694,19 +3696,24 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       const iDoc = filesBlock.indexOf("'文档'");
       const iPic = filesBlock.indexOf("'图片'");
       const iVid = filesBlock.indexOf("'视频'");
+      const iBin = filesBlock.indexOf("'回收站'");
       ok(iDoc > 0 && iPic > iDoc && iVid > iPic, '★ 新装的「文件与目录」有 文档 → 图片 → 视频');
       ok(iDl > 0 && iDesk > iDl, '★ 下载 / 桌面 仍在（顺序与资源管理器一致）');
+      ok(iBin > iVid, '★ 回收站也在（v2.0.15）');
       ok(/newItem\('图片', '🖼️', 'folder', path\.join\(home, 'Pictures'\)/.test(filesBlock)
         && /newItem\('视频', '🎬', 'folder', path\.join\(home, 'Videos'\)/.test(filesBlock),
         '「图片」「视频」指向用户目录下真实存在的 Pictures / Videos');
+      ok(/newItem\('回收站', '🗑️', 'cmd', 'explorer\.exe "shell:RecycleBinFolder"'/.test(filesBlock),
+        '回收站走 shell:RecycleBinFolder（不是路径，删了也能开）');
 
-      // 老配置（缺图片/视频）→ 一次性补齐，插在「文档」后面
+      // 老配置（缺图片/视频/回收站）→ 一次性补齐，各自插在锚点后面
       const mkCfg = () => ({
         settings: {},
         groups: [{
           id: 'files', name: '文件与目录', icon: '📁', items: [
             store.newItem('下载', '📥', 'folder', path.join(FAKE_HOME, 'Downloads')),
             store.newItem('文档', '📄', 'folder', path.join(FAKE_HOME, 'Documents')),
+            store.newItem('本机磁盘', '💽', 'cmd', 'explorer.exe "shell:MyComputerFolder"'),
             store.newItem('工作区', '🧰', 'folder', 'D:\\WorkBuddy'),
           ],
         }],
@@ -3714,10 +3721,10 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       const oldCfg = mkCfg();
       const ofg = oldCfg.groups[0];
       const fr = store.migrateFilesGroup(oldCfg, FAKE_HOME);
-      ok(fr.changed === true && fr.added === 2, '★ 老配置补上「图片」「视频」两项');
-      ok(ofg.items.length === 5, '只加这两项，其余项一个不删');
-      ok(ofg.items.map(i => i.name).join('>') === '下载>文档>图片>视频>工作区',
-        `★ 补在「文档」后面（实际：${ofg.items.map(i => i.name).join('>')}）`);
+      ok(fr.changed === true && fr.added === 3, '★ 老配置补上「图片」「视频」「回收站」三项');
+      ok(ofg.items.length === 7, '只加这三项，其余项一个不删');
+      ok(ofg.items.map(i => i.name).join('>') === '下载>文档>图片>视频>本机磁盘>回收站>工作区',
+        `★ 各自贴着锚点插（实际：${ofg.items.map(i => i.name).join('>')}）`);
       ok(ofg.items[2].type === 'folder' && /Users\\Tester\\Pictures$/i.test(ofg.items[2].path),
         '「图片」指向用户目录下的 Pictures');
       ok(store.migrateFilesGroup(oldCfg, FAKE_HOME).changed === false, '★ 只跑一次（filesRev 开关，幂等）');
@@ -3726,8 +3733,18 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       const dupe = mkCfg();
       dupe.groups[0].items.push(store.newItem('我的图', '🖼️', 'folder', path.join(FAKE_HOME, 'Pictures')));
       const dr2 = store.migrateFilesGroup(dupe, FAKE_HOME);
-      ok(dr2.added === 1 && dupe.groups[0].items.filter(i => /Pictures$/i.test(i.path)).length === 1,
+      ok(dr2.added === 2 && dupe.groups[0].items.filter(i => /Pictures$/i.test(i.path)).length === 1,
         '★ 已有同路径的项就不重复加（用户改过名的也认）');
+
+      // 已经吃过 rev1（图片/视频在、只缺回收站）→ rev2 只补回收站，不重复补前两个
+      const rev1 = mkCfg();
+      rev1.settings.filesRev = 1;
+      rev1.groups[0].items.push(store.newItem('图片', '🖼️', 'folder', path.join(FAKE_HOME, 'Pictures')));
+      rev1.groups[0].items.push(store.newItem('视频', '🎬', 'folder', path.join(FAKE_HOME, 'Videos')));
+      const r1 = store.migrateFilesGroup(rev1, FAKE_HOME);
+      ok(r1.added === 1 && rev1.groups[0].items.filter(i => i.name === '图片').length === 1
+        && rev1.groups[0].items.some(i => i.name === '回收站'),
+        '★ 已升到 rev1 的配置只补回收站（rev 递增不重放旧项）');
 
       // 分组被删了 → 只记标记，不报错、不凭空建组
       const noFiles = store.defaultConfig();
@@ -3736,11 +3753,151 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(nf.changed === true && nf.added === 0 && noFiles.groups.every(g => g.id !== 'files'),
         '没有该分组时不报错、不凭空建组');
 
-      // 主进程启动时必须真的调到（漏了就老用户永远看不到这两个）
+      // 主进程启动时必须真的调到（漏了就老用户永远看不到这两项）
       const bootSrcF = mainSrcC.slice(mainSrcC.indexOf('app.whenReady()'), mainSrcC.indexOf('app.whenReady()') + 2600);
       ok(/store\.migrateFilesGroup\(/.test(bootSrcF), '主进程启动时调用 migrateFilesGroup');
       ok(bootSrcF.indexOf('store.migrateFilesGroup(') < bootSrcF.indexOf('createWindow();'),
         '★ 补系统位置排在 createWindow() 之前');
+    }
+
+    // —— v2.0.15：桌面收纳（只搬家不删，重名加 (2)，跨盘退回复制） ——
+    {
+      const stash = require('../src/lib/stash');
+      const P = (...a) => path.join(...a);
+
+      ok(stash.shouldStash('微信.lnk') && stash.shouldStash('项目文件夹') && stash.shouldStash('照片.jpg'),
+        '普通图标 / 文件夹 / 文件都该搬');
+      ok(!stash.shouldStash('desktop.ini') && !stash.shouldStash('Thumbs.db'),
+        '★ desktop.ini / Thumbs.db 不搬（搬了资源管理器行为会变怪）');
+      ok(!stash.shouldStash('~$报表.docx') && !stash.shouldStash('.hidden') && !stash.shouldStash('a.tmp'),
+        '★ Office 临时锁 / 隐藏项 / .tmp 不搬');
+
+      // 假 fs：足够 stash 用的最小实现（路径统一按 path.join 后的样子存）
+      function memFs(init) {
+        const m = new Map();
+        const norm = p => String(p).replace(/\\/g, '/').toLowerCase();
+        const kids = dir => {
+          const pre = norm(dir).replace(/\/+$/, '') + '/';
+          const out = new Set();
+          for (const k of m.keys()) if (k.startsWith(pre)) out.add(k.slice(pre.length).split('/')[0]);
+          return [...out];
+        };
+        for (const [k, v] of Object.entries(init || {})) m.set(norm(k), v);
+        const err = code => Object.assign(new Error(code), { code });
+        const api = {
+          existsSync: p => m.has(norm(p)) || kids(p).length > 0,
+          readdirSync: p => {
+            const l = kids(p);
+            if (!l.length && !m.has(norm(p))) throw err('ENOENT');
+            return l;
+          },
+          mkdirSync: p => { if (!m.has(norm(p))) m.set(norm(p), { dir: true }); },
+          statSync: p => {
+            const v = m.get(norm(p));
+            if (!v) throw err('ENOENT');
+            return { isDirectory: () => !!v.dir };
+          },
+          renameSync: (a, b) => {
+            const k = norm(a);
+            if (!m.has(k)) throw err('ENOENT');
+            if (api._throwRename) { const e = err(api._throwRename); api._throwRename = ''; throw e; }
+            const v = m.get(k);
+            m.delete(k);
+            m.set(norm(b), v);
+            // 目录：把里面的子项一起改名（真 fs 的行为）
+            if (v && v.dir) {
+              const pre = k + '/';
+              for (const key of [...m.keys()]) {
+                if (!key.startsWith(pre)) continue;
+                const child = m.get(key);
+                m.delete(key);
+                m.set(norm(b) + '/' + key.slice(pre.length), child);
+              }
+            }
+          },
+          copyFileSync: (a, b) => { m.set(norm(b), { data: (m.get(norm(a)) || {}).data }); },
+          unlinkSync: p => { m.delete(norm(p)); },
+          rmSync: p => { const pre = norm(p); for (const k of [...m.keys()]) if (k === pre || k.startsWith(pre + '/')) m.delete(k); },
+          _throwRename: '',
+          _get: p => m.get(norm(p)),
+          _has: p => m.has(norm(p)),
+        };
+        return api;
+      }
+
+      // ① rename 走得通：内容过去、源没了
+      const fsA = memFs({
+        [P('C:', 'desk', '微信.lnk')]: { data: 'LNK' },
+        [P('C:', 'desk', '项目')]: { dir: true },
+        [P('C:', 'desk', '项目', 'a.txt')]: { data: 'A' },
+      });
+      const planA = stash.plan(P('C:', 'desk'), fsA);
+      ok(planA.names.length === 2 && planA.skipped.length === 0, '收纳计划列出桌面上的项');
+      const mvA = stash.moveEntries(P('C:', 'desk'), P('C:', 'stash'), planA.names, { fs: fsA });
+      ok(mvA.moved.length === 2 && mvA.failed.length === 0, '★ 两项都搬成功');
+      ok(!fsA._has(P('C:', 'desk', '微信.lnk')) && fsA._get(P('C:', 'stash', '微信.lnk')).data === 'LNK',
+        '★ 搬完桌面没了、内容完好（不是删除，是搬家）');
+      ok(fsA._has(P('C:', 'stash', '项目', 'a.txt')), '文件夹连同里面的东西一起搬');
+
+      // ② 目标已有同名 → 加 (2)，绝不覆盖
+      const fsB = memFs({
+        [P('C:', 'desk', '报告.docx')]: { data: 'NEW' },
+        [P('C:', 'stash', '报告.docx')]: { data: 'OLD' },
+        [P('C:', 'stash', '报告 (2).docx')]: { data: 'OLD2' },
+      });
+      const mvB = stash.moveEntries(P('C:', 'desk'), P('C:', 'stash'), ['报告.docx'], { fs: fsB });
+      ok(mvB.moved.length === 1 && mvB.moved[0].to.endsWith('报告 (3).docx'),
+        `★ 重名自动加序号、不覆盖（实际 ${mvB.moved[0] && mvB.moved[0].to}）`);
+      ok(fsB._get(P('C:', 'stash', '报告.docx')).data === 'OLD', '★ 老文件一个字都没被动');
+
+      // ③ 跨盘（rename 抛 EXDEV）→ 复制 + 删源
+      const fsC = memFs({ [P('D:', 'desk', 'a.txt')]: { data: 'X' } });
+      fsC._throwRename = 'EXDEV';
+      const mvC = stash.moveEntries(P('D:', 'desk'), P('C:', 'stash'), ['a.txt'], { fs: fsC });
+      ok(mvC.moved.length === 1 && fsC._get(P('C:', 'stash', 'a.txt')).data === 'X'
+        && !fsC._has(P('D:', 'desk', 'a.txt')),
+        '★ 跨盘 rename 失败 → 退回复制 + 删源（内容不丢）');
+
+      // ④ 单项失败只跳过它，不影响别的、不抛错
+      const fsD = memFs({
+        [P('C:', 'desk', 'a.txt')]: { data: 'A' },
+        [P('C:', 'desk', 'b.txt')]: { data: 'B' },
+      });
+      const realRename = fsD.renameSync;
+      let calls = 0;
+      fsD.renameSync = (a, b) => { calls++; if (calls === 1) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); realRename(a, b); };
+      const mvD = stash.moveEntries(P('C:', 'desk'), P('C:', 'stash'), ['a.txt', 'b.txt'], { fs: fsD });
+      ok(mvD.failed.length === 1 && mvD.moved.length === 1, '"被占用"的那项只记失败，别的照搬');
+      ok(mvD.failed[0].name === 'a.txt' && mvD.failed[0].reason === 'EBUSY', '失败原因原样带回来（能给用户看）');
+
+      // ⑤ 空列表 / 目录不存在都不炸
+      ok(stash.moveEntries(P('C:', 'x'), P('C:', 'y'), [], { fs: memFs({}) }).moved.length === 0, '没有可搬的项 → 什么都不做');
+      ok(stash.plan(P('C:', 'nope'), memFs({})).names.length === 0, '桌面读不到 → 空计划，不抛错');
+
+      // ⑥ 默认收纳目录不在程序目录里（卸载会连 data 一起删）
+      ok(/桌面收纳$/.test(stash.defaultDir('C:\\Users\\T')), '默认收纳目录 = 用户目录\\桌面收纳');
+      ok(!/data|resources|QuickLaunch/i.test(stash.defaultDir('C:\\Users\\T')), '★ 默认不在程序目录里（卸载清 data 时不会连带删掉桌面图标）');
+
+      // ⑦ 主进程接线：info/pick/run/restore 四个口都在，且 run 先备份再搬
+      ok(/ipcMain\.handle\('ql:stash:info'/.test(mainSrcC) && /ipcMain\.handle\('ql:stash:run'/.test(mainSrcC)
+        && /ipcMain\.handle\('ql:stash:restore'/.test(mainSrcC) && /ipcMain\.handle\('ql:stash:pick'/.test(mainSrcC),
+        '主进程四个 IPC：info / pick / run / restore');
+      const runAt = mainSrcC.indexOf("ipcMain.handle('ql:stash:run'");
+      const runSrc = mainSrcC.slice(runAt, runAt + 2600);
+      ok(runSrc.indexOf('writeConfigBackup(cfg') < runSrc.indexOf('stash.moveEntries('),
+        '★ 先备份整份配置，再动文件（备份写不出来就不搬）');
+      ok(/ensureGroup\(cfg, 'stash', '桌面收纳'/.test(runSrc), '收进固定 id 的「桌面收纳」分组（不会被智能分类搬走）');
+      ok(/stashIds/.test(mainSrcC), '★ 记下这次收进来的 item id，还原时按 id 精确撤掉');
+      ok(/sg\.items\.length === 0/.test(mainSrcC) && /groups\.splice\(i, 1\)/.test(mainSrcC),
+        '还原后空掉的「桌面收纳」分组一并撤掉（不留下一个空壳）');
+
+      // ⑧ 渲染层接线 + 还原必须先确认
+      const appSrcS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      ok(/btnStashRun'\)\.addEventListener\('click', runStash\)/.test(appSrcS)
+        && /btnStashRestore'\)\.addEventListener\('click', restoreStash\)/.test(appSrcS),
+        '设置面板两个按钮都接线了');
+      ok(/function runStash[\s\S]{0,900}confirmDialog\(/.test(appSrcS), '★ 收纳前先弹确认框（别让人误点就把桌面清空）');
+      ok(/function restoreStash[\s\S]{0,900}confirmDialog\(/.test(appSrcS), '还原前也先确认');
     }
 
     // —— v2.0.0：网站真实 favicon ——

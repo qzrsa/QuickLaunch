@@ -2371,6 +2371,7 @@ async function openSettings() {
   renderUpdate();
   $('#setDirty').textContent = '';
   refreshClassifySnaps();   // 打开设置时刷新「整理快照」列表
+  refreshStashInfo();       // 收纳目录与「桌面还剩几项」
   $('#setOverlay').hidden = false;
 }
 
@@ -2702,6 +2703,76 @@ async function restoreDefaultGroups() {
   await refresh();
   renderStartGroupOptions(state.config.settings.startGroup);
   toast('ok', `已补回 ${r.itemsAdded} 个默认启动项`, r.groups.join('、'));
+}
+
+/* ---------------- 桌面收纳 ---------------- */
+
+/** 把当前收纳目录与「桌面还剩几项」写到设置面板上（打不开就只是文案，不影响按钮）。 */
+async function refreshStashInfo() {
+  const el = $('#stashDirTxt');
+  if (!el) return;
+  let r;
+  try { r = await API.stashInfo(); } catch { r = null; }
+  if (!r || r.ok === false) {
+    el.textContent = (r && r.msg) || '读取桌面信息失败';
+    state.stash = null;
+    return;
+  }
+  state.stash = r;
+  el.textContent = r.count
+    ? `目录：${r.dir}　·　桌面还有 ${r.count} 项可收纳`
+    : `目录：${r.dir}　·　桌面已经干净了`;
+}
+
+async function runStash() {
+  const info = state.stash && state.stash.ok ? state.stash : await API.stashInfo();
+  if (!info || info.ok === false) return toast('bad', '读取桌面失败', (info && info.msg) || '');
+  if (!info.count) return toast('info', '桌面已经很干净', '没有可以收纳的项');
+
+  const names = info.names.slice(0, 5).join('、') + (info.count > 5 ? ` 等 ${info.count} 项` : '');
+  const yes = await confirmDialog({
+    icon: '🗂️',
+    title: `把桌面这 ${info.count} 项收起来？`,
+    text: `${names}。它们会被搬进「${info.dir}」，桌面因此变空，同时出现在「桌面收纳」分组里，照样能从这儿启动。只是搬家、不会删除，随时可以点「还原」搬回去。`,
+    okText: '开始收纳',
+    danger: false,
+  });
+  if (!yes) return;
+
+  const r = await API.stashRun();
+  if (!r || r.ok === false) return toast('bad', '收纳失败', (r && r.msg) || '');
+  await refresh();
+  refreshStashInfo();
+  const tail = r.failed && r.failed.length ? `，${r.failed.length} 项没搬动` : '';
+  toast('ok', `已收纳 ${r.moved} 项`, `收进 ${r.dir}，新增 ${r.added} 个启动项${tail}`);
+}
+
+async function restoreStash() {
+  const info = state.stash && state.stash.ok ? state.stash : await API.stashInfo();
+  if (!info || info.ok === false) return toast('bad', '读取桌面失败', (info && info.msg) || '');
+  if (!info.inStash) return toast('info', '收纳目录是空的', info.dir);
+
+  const yes = await confirmDialog({
+    icon: '↩️',
+    title: '把收纳的东西搬回桌面？',
+    text: `「${info.dir}」里的 ${info.inStash} 项会全部搬回桌面，「桌面收纳」分组里这次收进来的启动项也会一并撤掉。`,
+    okText: '还原',
+    danger: false,
+  });
+  if (!yes) return;
+
+  const r = await API.stashRestore();
+  if (!r || r.ok === false) return toast('bad', '还原失败', (r && r.msg) || '');
+  await refresh();
+  refreshStashInfo();
+  toast('ok', `已搬回 ${r.moved} 项`, `撤掉 ${r.removed} 个启动项`);
+}
+
+async function pickStashDir() {
+  const r = await API.stashPick();
+  if (!r || r.ok === false) return;
+  toast('ok', '收纳目录已更新', r.dir);
+  refreshStashInfo();
 }
 
 async function saveSettings() {
@@ -3359,6 +3430,10 @@ function bind() {
   $('#btnRestoreDefaults').addEventListener('click', () => { restoreDefaultGroups(); });
   // 智能分类整理：dryRun → 逐项勾选预览弹窗 → 按勾选执行；执行前主进程先整份备份，可撤销 + 快照
   $('#btnClassifyAll').addEventListener('click', runClassifyAll);
+  // 桌面收纳：把桌面图标整批挪进一个文件夹（只搬家不删），并可一键还原
+  $('#btnStashRun').addEventListener('click', runStash);
+  $('#btnStashRestore').addEventListener('click', restoreStash);
+  $('#btnStashPick').addEventListener('click', pickStashDir);
   $('#classifyList').addEventListener('click', e => {
     const row = e.target.closest('.scan-item');
     if (!row || !classifyPreview) return;
@@ -3583,6 +3658,61 @@ function bind() {
     seg.forEach(l => console.log('[update-probe]   ' + l));
     console.log('[update-probe] 更新段无 undefined =', seg.every(l => !/undefined|null|NaN/.test(l)));
     console.log('[update-probe] done');
+  });
+
+  // 桌面收纳自检（仅 --stash-probe 时由主进程触发）：打开设置、滚到那一行、打印信息并截图。
+  // ★ 只读：不点「收纳」，桌面上的真图标一个都不动。
+  API.on('ql:stash-probe', async () => {
+    state.probeMode = true;
+    await openSettings();
+    const sec = $('#setSecs .sec[data-sec="maint"]');
+    if (sec && !sec.classList.contains('open')) {
+      const head = sec.querySelector('.sec-head');
+      if (head) head.click();
+    }
+    await new Promise(r => setTimeout(r, 200));
+    const row = $('#btnStashRun') && $('#btnStashRun').closest('.act-row');
+    if (row) row.scrollIntoView({ block: 'center' });
+    await new Promise(r => setTimeout(r, 400));
+
+    const info = await API.stashInfo();
+    console.log('[stash-probe] info =', JSON.stringify(info && {
+      ok: info.ok, dir: info.dir, count: info.count, inStash: info.inStash, names: (info.names || []).length,
+    }));
+    console.log('[stash-probe] 目录文案 =', JSON.stringify(($('#stashDirTxt') || {}).textContent || ''));
+    console.log('[stash-probe] 三个按钮 =', ['btnStashRun', 'btnStashRestore', 'btnStashPick']
+      .map(id => { const el = document.getElementById(id); return el ? el.textContent : '(缺 ' + id + ')'; }).join(' / '));
+    const cf = $('#confirmOverlay');
+    console.log('[stash-probe] 确认框初始是关的 =', !!(cf && cf.hidden));
+
+    const r = await API.probeShot('shot-stash.png');
+    console.log('[stash-probe] 截图 =', r && r.ok ? 'ok' : ('失败 ' + (r && r.msg)));
+
+    // —— 端到端往返（跑在主进程造的假桌面上，不碰真实桌面）——
+    const before = await API.stashInfo();
+    console.log('[stash-probe] 计划 =', before.count, '项：', (before.names || []).join('、'));
+    const run = await API.stashRun();
+    console.log('[stash-probe] 收纳 =', JSON.stringify({
+      ok: run.ok, moved: run.moved, added: run.added, dir: run.dir,
+      failed: (run.failed || []).length, msg: run.msg || '',
+    }));
+    const mid = await API.stashInfo();
+    console.log('[stash-probe] 收纳后：桌面剩', mid.count, '| 收纳目录有', mid.inStash);
+    const cfg1 = await API.getConfig();
+    const g1 = (cfg1.groups || []).find(x => x.id === 'stash');
+    console.log('[stash-probe] 分组 =', g1 ? `${g1.name} / ${(g1.items || []).length} 项：${(g1.items || []).map(i => i.name).join('、')}` : '(没建)');
+
+    const back = await API.stashRestore();
+    console.log('[stash-probe] 还原 =', JSON.stringify({ ok: back.ok, moved: back.moved, removed: back.removed }));
+    const after = await API.stashInfo();
+    const cfg2 = await API.getConfig();
+    const g2 = (cfg2.groups || []).find(x => x.id === 'stash');
+    console.log('[stash-probe] 还原后：桌面', after.count, '| 收纳目录', after.inStash, '| 分组项', g2 ? (g2.items || []).length : 0);
+    console.log('[stash-probe] 判定 =',
+      run.ok && run.moved === before.count && back.ok && after.count === before.count && after.inStash === 0
+        && (!g2 || (g2.items || []).length === 0) ? '通过' : '★ 有问题');
+    console.log('[stash-probe] done');
+    try { await API.quit(); } catch { /* noop */ }
   });
 
   // 单实例交接自检（仅 --second-probe 时由主进程触发）：截图看提示有没有出来
