@@ -417,7 +417,7 @@
               <input type="checkbox" id="sDesktopWatchAll"><span class="track"></span>
             </label>
             <label class="trow">
-              <span class="trow-txt"><span class="trow-t">新图标直接收进收纳</span><span class="trow-d">桌面上一出现图标就自动搬进「桌面收纳」文件夹并加进启动项——桌面从此一直是空的。★ 只对用户桌面生效；公共桌面是系统只读目录，只能同步成启动项、搬不动</span></span>
+              <span class="trow-txt"><span class="trow-t">新图标直接收进收纳</span><span class="trow-d">桌面上一出现图标就自动搬进「桌面收纳」文件夹并加进启动项——桌面从此一直是空的。★ 按收纳的规则收（txt / png / 文件夹都收，不只快捷方式）；只对用户桌面生效，公共桌面是系统只读目录，能同步成启动项但搬不动</span></span>
               <input type="checkbox" id="sDesktopStashNew"><span class="track"></span>
             </label>
             <div class="act-row">
@@ -443,10 +443,10 @@
             </div>
             <div class="act-row">
               <div class="act-txt">
-                <div class="act-t">同步收纳文件夹</div>
-                <div class="act-d">收纳目录里有、启动器里还没有的条目（手动丢进去的、更早版本搬的）列出来，勾选后补成启动项。★ 只补索引，不动文件夹里的任何东西</div>
+                <div class="act-t">补全未识别的项</div>
+                <div class="act-d" id="stashSyncTxt">桌面（含公共桌面）和收纳目录里、启动器还不知道的条目都列出来，勾选后补成启动项。★ 程序没开着的时候放到桌面上的东西也能在这里补上 —— 只补索引，不动任何文件</div>
               </div>
-              <button class="btn sm" id="btnStashSync">同步…</button>
+              <button class="btn sm" id="btnStashSync">查看…</button>
             </div>
             <div class="act-row">
               <div class="act-txt">
@@ -697,9 +697,9 @@
 <div class="overlay" id="syncOverlay" hidden>
   <div class="modal wide">
     <div class="modal-head">
-      <div class="mh-ic">🗂️</div>
+      <div class="mh-ic">🔍</div>
       <div>
-        <h2>同步收纳文件夹</h2>
+        <h2>补全未识别的项</h2>
         <p id="syncSub">正在比对…</p>
       </div>
       <div class="spacer"></div>
@@ -709,7 +709,7 @@
       <div class="prune-bar">
         <button class="btn sm" id="btnSyncAll">全选</button>
         <button class="btn sm" id="btnSyncNone">全不选</button>
-        <span class="muted-note">只补启动项，文件夹里的东西一个都不动</span>
+        <span class="muted-note">只补启动项，桌面和文件夹里的东西一个都不动</span>
       </div>
       <div class="scan-list" id="syncList"></div>
     </div>
@@ -717,7 +717,7 @@
       <span id="syncCount" class="muted-note">已选 0 项</span>
       <div class="spacer"></div>
       <button class="btn sm" data-close>取消</button>
-      <button class="btn sm primary" id="btnSyncGo">加入「桌面收纳」</button>
+      <button class="btn sm primary" id="btnSyncGo">加入启动器</button>
     </div>
   </div>
 </div>

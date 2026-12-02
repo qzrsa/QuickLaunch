@@ -2496,6 +2496,7 @@ async function openSettings() {
   $('#setDirty').textContent = '';
   refreshClassifySnaps();   // 打开设置时刷新「整理快照」列表
   refreshStashInfo();       // 收纳目录与「桌面还剩几项」
+  refreshSyncInfo();        // 「补全未识别的项」那一行显示还有几个没识别（后台扫，不挡打开）
   $('#setOverlay').hidden = false;
 }
 
@@ -2934,30 +2935,38 @@ async function pickStashDir() {
   refreshStashInfo();
 }
 
-/* ---- 同步收纳文件夹 ----
- * 收纳目录里有、启动器里没有的条目（用户手动丢进去的 / 更早版本搬的）。
+/* ---- 补全未识别的项 ----
+ * 桌面（用户桌面 + 公共桌面）和收纳目录里、启动器还不知道的条目。
+ * ★★ 为什么需要它：轮询只能看见"运行期间新出现"的东西 —— 程序关着时放到桌面上的图标，
+ *   下次启动直接被记进基线，从此永远不会被导入（用户看到的就是「桌面上有、启动器里没有」）。
+ *   这里拿磁盘现状跟配置对账，不依赖基线，所以漏掉的都能补上。
  * ★ 只补启动项，不搬不删 —— 磁盘上的东西一个都不动。 */
 let syncPreview = null;
 
+const WHERE_TXT = { desktop: '桌面', shared: '公共桌面', stash: '收纳' };
+
 async function openStashSync() {
   const btn = $('#btnStashSync');
+  const oldTxt = btn.textContent;
   btn.disabled = true;
   btn.textContent = '比对中…';
   let r;
   try { r = await API.stashSyncScan(); }
   catch (err) {
-    btn.disabled = false; btn.textContent = '同步…';
+    btn.disabled = false; btn.textContent = oldTxt;
     return toast('bad', '比对失败', (err && err.message) || '');
   }
   btn.disabled = false;
-  btn.textContent = '同步…';
+  btn.textContent = oldTxt;
   if (!r || r.ok === false) return toast('bad', '比对失败', (r && r.msg) || '');
   if (!r.count) {
-    return toast('info', '收纳目录已经同步完了', `共 ${r.total} 项，全都在启动器里`);
+    syncPreview = null;
+    $('#stashSyncTxt').textContent = '桌面（含公共桌面）和收纳目录里，启动器都已经认识了 —— 没有漏的';
+    return toast('info', '没有漏掉的项', `桌面与收纳目录共 ${r.total} 项，全都在启动器里`);
   }
 
   syncPreview = {
-    dir: r.dir, total: r.total, inApp: r.inApp, more: r.more,
+    dir: r.dir, total: r.total, inApp: r.inApp, more: r.more, counts: r.counts || {},
     items: r.missing,
     picked: new Set(r.missing.map(x => x.src)),
   };
@@ -2967,16 +2976,39 @@ async function openStashSync() {
   $('#syncOverlay').hidden = false;
 }
 
+/** 打开设置时后台扫一次，把「还有 N 项没识别」写进那一行的说明。
+ *  ★ 不弹窗、不导入 —— 只让用户知道有漏的，点「查看…」才动。
+ *  ★ 探针（state.probeMode）跳过：扫描要解析 .lnk（起 PowerShell），探针必须离线可重复。 */
+async function refreshSyncInfo() {
+  const el = $('#stashSyncTxt');
+  if (!el || state.probeMode) return;
+  let r;
+  try { r = await API.stashSyncScan(); } catch { return; }
+  if (!r || r.ok === false) return;
+  if (!r.count) {
+    el.textContent = '桌面（含公共桌面）和收纳目录里，启动器都已经认识了 —— 没有漏的';
+    return;
+  }
+  const bw = r.byWhere || {};
+  const parts = [];
+  if (bw.desktop) parts.push(`桌面 ${bw.desktop}`);
+  if (bw.shared) parts.push(`公共桌面 ${bw.shared}`);
+  if (bw.stash) parts.push(`收纳目录 ${bw.stash}`);
+  el.textContent = `还有 ${r.count} 项没识别（${parts.join(' · ')}）—— 点右边「查看…」勾选后补进启动器。`
+    + '★ 只补索引，不动任何文件';
+}
+
 function renderSyncList() {
   const p = syncPreview;
   if (!p) return;
   const TAGS = { app: '程序', folder: '文件夹', url: '网址', script: '脚本', file: '文件' };
   $('#syncList').innerHTML = p.items.map((x, i) => {
     const on = p.picked.has(x.src);
+    const where = WHERE_TXT[x.where] || '收纳';
     return `<div class="scan-item${on ? ' on' : ''}" data-i="${i}">
       <div class="cb">${on ? '✓' : ''}</div>
       <div class="si-txt">
-        <b>${esc(x.name)}<span class="gsrc">${TAGS[x.type] || '文件'}</span></b>
+        <b>${esc(x.name)}<span class="gsrc">${where} · ${TAGS[x.type] || '文件'}</span></b>
         <span>${esc(x.path)}</span>
       </div>
     </div>`;
@@ -2990,7 +3022,7 @@ function syncFoot() {
   $('#syncCount').textContent = `已选 ${p.picked.size} / ${p.items.length} 项`;
   $('#btnSyncGo').disabled = !p.picked.size;
   const tail = p.more ? `，另有 ${p.more} 项没列出（太多了）` : '';
-  $('#syncSub').textContent = `收纳目录共 ${p.total} 项，其中 ${p.inApp} 项已在启动器里${tail}`;
+  $('#syncSub').textContent = `桌面 + 公共桌面 + 收纳目录共 ${p.total} 项，其中 ${p.inApp} 项已经在启动器里${tail}`;
 }
 
 async function doStashSync() {
@@ -3017,8 +3049,12 @@ async function doStashSync() {
   await refresh();
   refreshStashInfo();
   refreshClassifySnaps();
+  refreshSyncInfo();
   if (r.added) {
-    toast('ok', `已补进 ${r.added} 个启动项`, `都放进了「桌面收纳」分组；文件夹里的东西没动`);
+    const parts = [];
+    if (r.fromStash) parts.push(`收纳目录 ${r.fromStash} 项进了「桌面收纳」`);
+    if (r.fromDesk) parts.push(`桌面 ${r.fromDesk} 项按分类归了组`);
+    toast('ok', `已补进 ${r.added} 个启动项`, `${parts.join('，')}；文件一个都没动`);
   } else {
     toast('info', '没有新增启动项', `选中的 ${r.selected} 项在启动器里已经有了`);
   }
@@ -4047,26 +4083,32 @@ function bind() {
     const g1 = (cfg1.groups || []).find(x => x.id === 'stash');
     console.log('[stash-probe] 分组 =', g1 ? `${g1.name} / ${(g1.items || []).length} 项：${(g1.items || []).map(i => i.name).join('、')}` : '(没建)');
 
-    // —— 同步收纳文件夹（v2.0.23）：只认"收纳目录里有、启动器里没有"的条目 ——
-    //   探针在收纳目录里预置了 1 个游离文件，其余刚搬进来的 3 项都已进配置。
-    //   所以这里必须**正好 1 项**：多了说明比对口径和导入侧飘了（同一样东西会被再导一遍），
-    //   少了说明差集算漏了。
+    // —— 补全未识别的项（v2.0.23 / v2.0.24）：桌面 + 公共桌面 + 收纳目录三处对账 ——
+    //   探针预置了 2 个"启动器不知道"的条目：
+    //     收纳目录里的「游离的旧文件.txt」→ 该进「桌面收纳」组
+    //     （假）公共桌面里的「公共桌面的示例.url」→ 该按分类进别处，且**不许记 stashIds**
+    //   ★ 断言"正好 2 项"：多了说明比对口径和导入侧飘了（同一样东西会被再导一遍），
+    //     少了说明差集算漏了。
     const sc = await API.stashSyncScan();
-    console.log('[stash-probe] 同步扫描 =', JSON.stringify({
+    console.log('[stash-probe] 补全扫描 =', JSON.stringify({
       ok: sc.ok, total: sc.total, inApp: sc.inApp, count: sc.count,
-      names: (sc.missing || []).map(m => m.name),
+      counts: sc.counts, byWhere: sc.byWhere,
+      names: (sc.missing || []).map(m => `${m.where}/${m.name}`),
     }));
     await openStashSync();
     const rows = $('#syncList').querySelectorAll('.scan-item').length;
-    console.log('[stash-probe] 同步弹窗 =', JSON.stringify({
+    console.log('[stash-probe] 补全弹窗 =', JSON.stringify({
       open: !$('#syncOverlay').hidden, rows,
       sub: ($('#syncSub') || {}).textContent || '', count: ($('#syncCount') || {}).textContent || '',
     }));
     const shotSync = await API.probeShot('shot-stash-sync.png');
-    console.log('[stash-probe] 同步弹窗截图 =', shotSync && shotSync.ok ? 'ok' : '失败');
+    console.log('[stash-probe] 补全弹窗截图 =', shotSync && shotSync.ok ? 'ok' : '失败');
     const srcs = (sc.missing || []).map(m => m.src);
     const ap = srcs.length ? await API.stashSyncApply(srcs) : { ok: false };
-    console.log('[stash-probe] 同步导入 =', JSON.stringify({ ok: ap.ok, added: ap.added, selected: ap.selected, msg: ap.msg || '' }));
+    console.log('[stash-probe] 补全导入 =', JSON.stringify({
+      ok: ap.ok, added: ap.added, selected: ap.selected,
+      fromStash: ap.fromStash, fromDesk: ap.fromDesk, msg: ap.msg || '',
+    }));
     const cfgS = await API.getConfig();
     const gS = (cfgS.groups || []).find(x => x.id === 'stash');
     const itemsAfterSync = gS ? (gS.items || []).length : 0;
@@ -4082,6 +4124,10 @@ function bind() {
     const cfg2 = await API.getConfig();
     const g2 = (cfg2.groups || []).find(x => x.id === 'stash');
     console.log('[stash-probe] 还原后：桌面', after.count, '| 收纳目录', after.inStash, '| 分组项', g2 ? (g2.items || []).length : 0);
+    // ★★ 还原只能撤「这次收纳收进来的」；那条来自公共桌面的网址没搬过文件，
+    //    必须还在配置里（以前把桌面来源也记进 stashIds 的话，这里会被一起删掉）。
+    const deskKept = (cfg2.groups || []).some(g => (g.items || []).some(it => /example\.org/i.test(String(it.path || ''))));
+    console.log('[stash-probe] 还原后「桌面来源」那条还在 =', deskKept);
 
     // —— 快照：设置里只显示 3 条，全部进独立窗口 ——
     await refreshClassifySnaps();
@@ -4098,19 +4144,24 @@ function bind() {
     console.log('[stash-probe] 快照窗口截图 =', rs && rs.ok ? 'ok' : '失败');
     $('#snapOverlay').hidden = true;
 
-    // 收纳目录里预置了 1 个游离文件，还原时会跟着一起搬回桌面 → 桌面比开始时多 1 项
+    // 收纳目录里预置了 1 个游离文件（还原时会跟着搬回桌面 → 桌面比开始时多 1 项），
+    // 假公共桌面里预置了 1 个网址（还原**不该**碰它，因为它的文件没搬过）。
     const ORPHAN = 1;
+    const PUB = 1;
     const syncBeforeItems = (g1 && (g1.items || []).length) || 0;
-    const syncOk = !!sc.ok && sc.count === ORPHAN
-      && ap.ok === true && ap.added === ORPHAN
+    const syncOk = !!sc.ok && sc.count === ORPHAN + PUB
+      && (sc.byWhere || {}).shared === PUB
+      && ap.ok === true && ap.added === ORPHAN + PUB
+      && ap.fromStash === ORPHAN && ap.fromDesk === PUB
       && itemsAfterSync === syncBeforeItems + ORPHAN
       && sc2.count === 0;
     console.log('[stash-probe] 同步链路 =', syncOk ? '通过' : '★ 有问题',
-      `(扫描 ${sc.count}/${ORPHAN}、导入 ${ap.added}、分组 ${syncBeforeItems}→${itemsAfterSync}、再扫 ${sc2.count})`);
+      `(扫描 ${sc.count}/${ORPHAN + PUB}、导入 ${ap.added}（收纳 ${ap.fromStash} + 桌面 ${ap.fromDesk}）、`
+      + `分组 ${syncBeforeItems}→${itemsAfterSync}、再扫 ${sc2.count})`);
     console.log('[stash-probe] 判定 =',
       run.ok && run.moved === before.count && back.ok
         && after.count === before.count + ORPHAN && after.inStash === 0
-        && (!g2 || (g2.items || []).length === 0) && syncOk ? '通过' : '★ 有问题');
+        && (!g2 || (g2.items || []).length === 0) && syncOk && deskKept ? '通过' : '★ 有问题');
     console.log('[stash-probe] done');
     try { await API.quit(); } catch { /* noop */ }
   });

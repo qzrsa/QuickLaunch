@@ -593,17 +593,33 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '严格过滤跳过隐藏/临时前缀（. 与 ~ 开头）');
     ok(dw.shouldSync('desktop.ini', { all: true }) && dw.shouldSync('a.tmp', { all: true }),
       'all 模式不过滤，桌面任何文件都收');
-    // snapshot + diffNew（注入假 fs）
+    // ★★ v2.0.24：白名单补齐 shell 快捷方式全集 + 「接管桌面」用收纳那套规则
+    ok(dw.WATCH_EXT.includes('.website') && dw.WATCH_EXT.includes('.pif')
+      && dw.shouldSync('站点.website') && dw.shouldSync('老程序.pif'),
+      '★★ 白名单补齐 .website/.pif/.scf/.cda —— 它们同样是双击就能打开的快捷方式');
+    ok(dw.shouldSync('报告.txt', { stash: true }) && dw.shouldSync('图.png', { stash: true })
+      && dw.shouldSync('某文件夹', { stash: true, isDir: true }),
+      '★★ 「新图标直接收进收纳」时按**收纳规则**收（txt/png/文件夹都收），否则桌面永远搬不空');
+    ok(!dw.shouldSync('desktop.ini', { stash: true }) && !dw.shouldSync('Thumbs.db', { stash: true })
+      && !dw.shouldSync('a.tmp', { stash: true }),
+      '★ 接管模式仍然跳过 desktop.ini / Thumbs.db / 临时文件（与 stash.shouldStash 同一套）');
+    ok(!dw.shouldSync('报告.txt') && !dw.shouldSync('sub', { isDir: true }),
+      '默认模式仍然只认快捷方式、不自动收文件夹（避免一开同步就把整个目录搬进去）');
+    ok(dw.isJunk('desktop.ini', false) && dw.isJunk('.x', false) && !dw.isJunk('a.lnk', false),
+      'isJunk 单独可测（轮询与「补全未识别」共用同一套垃圾判定）');
+    // snapshot 返回 Map<名字, 是否文件夹>（v2.0.24：轮询也要能认文件夹）
     const fakeFs = { readdirSync: () => [
       { name: 'a.lnk', isDirectory: () => false },
       { name: 'b.txt', isDirectory: () => false },
       { name: 'sub', isDirectory: () => true },
     ] };
     const snap = dw.snapshot('/desk', fakeFs);
-    ok(snap.has('a.lnk') && snap.has('b.txt') && !snap.has('sub'),
-      'snapshot 只收文件、不收子文件夹');
-    ok(dw.diffNew(new Set(['a.lnk', 'b.txt']), new Set(['a.lnk', 'b.txt', 'c.exe'])).join(',') === 'c.exe',
-      'diffNew 只返回新增');
+    ok(snap instanceof Map && snap.get('a.lnk') === false && snap.get('sub') === true,
+      'snapshot 记下每个条目是不是文件夹（v2.0.24：接管桌面时文件夹也要收）');
+    ok(dw.diffNew(new Map([['a.lnk', false]]), new Map([['a.lnk', false], ['c.exe', false]])).join(',') === 'c.exe',
+      'diffNew 只返回新增（Map 版）');
+    ok(dw.diffNew(new Set(['a.lnk']), new Set(['a.lnk', 'c.exe'])).join(',') === 'c.exe',
+      'diffNew 对 Set 也照旧能用（向下兼容）');
     // 源码接线
     const dwMain = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
     const dwStore = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8');
@@ -4210,7 +4226,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       // ② 接管桌面：开关默认关、只认桌面同步；开启后新图标进收纳而不是留在桌面
       ok(store.defaultConfig().settings.desktopStashNew === false,
         '★ 「新图标直接收进收纳」默认关（文件从桌面消失必须用户主动要）');
-      ok(/if \(cfg\.settings\.desktopStashNew && movable\.length\) \{[\s\S]{0,400}stashInto\(cfg, \{ desktop: userDesk, dir: sdir/.test(mainSrcC),
+      ok(/if \(stashNew && movable\.length\) \{[\s\S]{0,400}stashInto\(cfg, \{ desktop: userDesk, dir: sdir/.test(mainSrcC),
         '★ 桌面同步 tick 里：开了这个开关就走 stashInto（搬进收纳 + 收进分组）');
       const watchAt = mainSrcC.indexOf('async function desktopWatchTick');
       const watchSrc = mainSrcC.slice(watchAt, watchAt + 2000);
@@ -4322,15 +4338,28 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(/sharedCount: sp\.names\.length/.test(mainSrcC),
         '「桌面还剩几项」里带上公共桌面搬不动的项数（否则用户以为漏搬了）');
 
-      // ⑥ 同步是「补索引」，不是搬文件：只读磁盘 + 只加启动项
-      ok(/ipcMain\.handle\('ql:stash:sync-scan'/.test(mainSrcC) && /ipcMain\.handle\('ql:stash:sync-apply'/.test(mainSrcC),
-        '主进程提供 同步扫描 / 同步导入 两个口');
-      const scanAtX = mainSrcC.indexOf("ipcMain.handle('ql:stash:sync-scan'");
-      const scanSrcX = scanAtX >= 0 ? mainSrcC.slice(scanAtX, scanAtX + 900) : '';
-      ok(scanSrcX.includes('stash.listEntries(dir, fs)') && scanSrcX.includes('stashsync.findMissing'),
-        '扫描拿收纳目录的实际条目去算差集（不另算一份目录）');
-      ok(/path\.dirname\(path\.resolve\(s\)\)\.toLowerCase\(\) === base/.test(mainSrcC),
-        '★ sync-apply 只认收纳目录里的条目（渲染层传来的路径不当信任凭据）');
+      // ⑥ 补全是「补索引」，不是搬文件：只读磁盘 + 只加启动项；且**三个来源**都要扫
+      ok(/ipcMain\.handle\('ql:stash:sync-scan', \(\) => scanUnrecognized\(\)\)/.test(mainSrcC)
+        && /ipcMain\.handle\('ql:stash:sync-apply'/.test(mainSrcC),
+        '主进程提供 补全扫描 / 补全导入 两个口（扫描只有一份实现 scanUnrecognized）');
+      const scanAtX = mainSrcC.indexOf('async function scanUnrecognized');
+      const scanSrcX = scanAtX >= 0 ? mainSrcC.slice(scanAtX, scanAtX + 2600) : '';
+      ok(scanSrcX.includes("addRoot(userDesktopDir(), 'desktop')")
+        && scanSrcX.includes("addRoot(sharedDesktopDir(), 'shared')")
+        && scanSrcX.includes("addRoot(sdir, 'stash')"),
+        '★★ 对账三个来源：用户桌面 + 公共桌面 + 收纳目录（漏一个就还会有"桌面上有、启动器没有"）');
+      ok(scanSrcX.includes('desktopwatch.isJunk') && scanSrcX.includes('stash.shouldStash'),
+        '★ 桌面用 isJunk、收纳用 shouldStash 过滤（否则 desktop.ini 会被列成"未识别"）');
+      ok(/const bases = \[userDesktopDir\(\), sharedDesktopDir\(\), stashDirOf\(cfg\)\]/.test(mainSrcC),
+        '★ sync-apply 只认这三个来源目录下面一层（渲染层传来的路径不当信任凭据）');
+      ok(/const fromStash = inside\.filter\(s => underBase\(s\) === sdir\)/.test(mainSrcC)
+        && /const fromDesk = inside\.filter\(s => underBase\(s\) !== sdir\)/.test(mainSrcC),
+        '★★ 桌面来的项和收纳目录来的项分开处理（一个记 stashIds、一个不记）');
+      ok(/async function importStashed\(cfg, paths, emit, \{ recordIds = true \} = \{\}\)/.test(mainSrcC)
+        && /if \(recordIds\) cfg\.settings\.stashIds/.test(mainSrcC),
+        '★★ 只有真的从收纳目录搬进来的才记 stashIds —— 桌面项记进去会被「还原」误删');
+      ok(/groupId: null,\s*\n?\s*emit: p => \{ if \(p\.phase !== 'done'\) stashProgress\(p\); \}/.test(mainSrcC),
+        '★ 桌面来的项走智能分类（跟拖入一致），不塞进「桌面收纳」组');
       ok(/writeConfigBackup\(cfg, 'stashsync'\)/.test(mainSrcC),
         '同步前整份备份（快照里能看到，可撤回）');
       ok(/importer\.resolveShortcuts\(lnks\)/.test(mainSrcC),
@@ -4341,8 +4370,9 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         && preloadX.includes("ipcRenderer.invoke('ql:stash:sync-apply'"),
         'preload 暴露 stashSyncScan / stashSyncApply');
       ok(htmlX.includes('id="btnStashSync"') && htmlX.includes('id="syncOverlay"')
-        && htmlX.includes('id="syncList"') && htmlX.includes('id="btnSyncGo"'),
-        '设置里一行「同步收纳文件夹…」+ 逐项勾选的独立弹窗');
+        && htmlX.includes('id="syncList"') && htmlX.includes('id="btnSyncGo"')
+        && htmlX.includes('补全未识别的项'),
+        '设置里一行「补全未识别的项」+ 逐项勾选的独立弹窗');
       const ovAt = s => htmlX.indexOf(`id="${s}"`);
       ok(ovAt('syncOverlay') > ovAt('setOverlay'),
         '★ #syncOverlay 在 DOM 里排在 #setOverlay 之后（同层级靠 DOM 顺序压在上面，才不用藏设置面板）');
@@ -4350,8 +4380,15 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ 更要排在 #confirmOverlay 之后 —— 但确认框靠 z-index:70 压住它，这里只是说明层级谁也别再往前挪');
       ok(/\$\('#btnStashSync'\)\.addEventListener\('click', openStashSync\)/.test(appSrcX),
         '按钮接上去了');
-      ok(/function doStashSync[\s\S]{0,600}API\.stashSyncApply\(srcs\)/.test(appSrcX),
+      ok(/function doStashSync[\s\S]{0,700}API\.stashSyncApply\(srcs\)/.test(appSrcX),
         '★ 导入走主进程（不搬文件、只加启动项）');
+      // ★ 打开设置时后台扫一次，把「还有 N 项没识别」写进那一行 —— 漏网的东西要看得见
+      ok(/refreshStashInfo\(\);[\s\S]{0,200}refreshSyncInfo\(\)/.test(appSrcX),
+        '★★ 打开设置就后台对账一次（那一行直接显示"还有 N 项没识别"，不点进去也知道有漏的）');
+      ok(/async function refreshSyncInfo[\s\S]{0,400}state\.probeMode\) return/.test(appSrcX),
+        '★ 探针模式跳过自动对账（要起 PowerShell 解析 .lnk，探针必须离线可重复）');
+      ok(/WHERE_TXT = \{ desktop: '桌面', shared: '公共桌面', stash: '收纳' \}/.test(appSrcX),
+        '★ 列表里标出每项来自哪儿（桌面 / 公共桌面 / 收纳）');
     }
 
     // —— v2.0.17：启动项去重 + .lnk 批量解析分块 ——
