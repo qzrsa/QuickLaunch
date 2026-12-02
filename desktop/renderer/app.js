@@ -302,12 +302,22 @@ function renderNav() {
   const total = allItems().length;
   const rows = [];
 
+  // 正在看的「桌面收纳」被搬空（还原）→ 回到「全部」，否则主区停在一个侧栏里已经消失的分组
+  if (state.active && state.active !== 'all' && state.active !== 'recent' && state.active !== 'fav') {
+    const cur = state.config.groups.find(g => g.id === state.active);
+    if (!cur || (cur.id === 'stash' && !cur.items.length)) state.active = 'all';
+  }
+
   rows.push(navRow('all', '🗂️', '全部', total));
   rows.push(navRow('recent', '🕘', '最近使用', recentItems().length));
   rows.push(navRow('fav', '⭐', '收藏', favItems().length));
 
   rows.push('<div class="nav-label">分组</div>');
   state.config.groups.forEach(g => {
+    // ★ v2.0.22：空的「桌面收纳」不占侧栏位置 —— 「开启收纳才显示，关闭就不显示」。
+    //   收纳进东西自然出现，「还原」搬空后自动消失，不用额外开关。
+    //   组本身留在配置里（收纳/还原/快照都按固定 id 'stash' 认人），只是不画出来。
+    if (g.id === 'stash' && !g.items.length) return;
     rows.push(`<button class="nav-item ${state.active === g.id ? 'active' : ''}"
         data-nav="${esc(g.id)}" draggable="true" style="--c:${esc(g.color || PALETTE[0])}" title="${esc(g.name)}">
       <i class="dot"></i><span class="nm">${esc(g.name)}</span>

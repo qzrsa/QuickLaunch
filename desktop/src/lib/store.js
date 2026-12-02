@@ -84,8 +84,11 @@ function buildGroups() {
 
   let groups = [
     {
-      // ★ 顺序有讲究（用户明确要求）：系统工具 → 桌面收纳 → 文件与目录 排在最前面，
-      //   其余分组跟在后面。存量配置不会因为改了这里就自动重排 —— 见 ensureGroupOrder()。
+      // ★ 顺序有讲究（用户明确要求）：系统工具 → 文件与目录 在最前面，其余分组跟在后面。
+      //   存量配置不会因为改了这里就自动重排 —— 见 ensureGroupOrder()。
+      //   「桌面收纳」不在这里定义：它是**按需创建**的组（第一次收纳时由 ensureGroup 建），
+      //   没开启收纳的人侧栏里看不到它 —— 用户要求「开启才显示、关闭不显示」。
+      //   建它时 topSlotIndex 会把它放到最上面，所以 TOP_ORDER 里仍然有 'stash'。
       id: 'tools', name: '系统工具', icon: '🛠️', color: PALETTE[2],
       items: keep([
         newItem('任务管理器', '📊', 'app', 'taskmgr.exe'),
@@ -97,12 +100,6 @@ function buildGroups() {
         newItem('终端', '🖥️', 'app', 'wt.exe'),
         newItem('控制面板', '🎛️', 'cmd', 'control.exe', { desc: 'Control Panel' }),
       ]),
-    },
-    {
-      // 桌面收纳：默认给一个空位置（新装就能看到这一格），收纳后才往里放东西。
-      // id 固定 stash —— 还原、进度、快照都靠它认人，绝不能按名字找。
-      id: 'stash', name: '桌面收纳', icon: '🗂️', color: PALETTE[3],
-      items: [],
     },
     {
       id: 'files', name: '文件与目录', icon: '📁', color: PALETTE[0],
@@ -148,8 +145,11 @@ function buildGroups() {
     },
   ];
 
+  // ★ v2.0.22：空的「桌面收纳」不再保留 —— 没用收纳的人不该在侧栏看到一格空目录
+  //   （用户要求「开启桌面收纳才显示这个分组，关闭时不显示」）。收纳进东西就有了、
+  //   「还原」搬空之后自动消失，不需要额外的开关。
   groups = groups.map(g => Object.assign({}, g, { items: dedupeName(g.items) }))
-    .filter(g => g.items.length || g.id === 'apps' || g.id === 'stash');
+    .filter(g => g.items.length || g.id === 'apps');
   return groups;
 }
 
@@ -295,8 +295,8 @@ function annotate(cfg) {
   return cfg;
 }
 
-/** v2.0.20：用户明确要求的三个默认置顶分组（顺序即侧栏顺序）。 */
-const TOP_ORDER = ['tools', 'stash', 'files'];
+/** v2.0.22：用户明确要求的置顶分组顺序（桌面收纳在最上，其次系统工具、文件与目录）。 */
+const TOP_ORDER = ['stash', 'tools', 'files'];
 
 /** 新组该插在第几位：固定名单里的按 TOP_ORDER 落位，其余照旧放最后。 */
 function topSlotIndex(groups, id) {
@@ -626,16 +626,18 @@ function migrateFilesGroup(cfg, homeDir) {
   return out;
 }
 
-/* ---------------------------------------------- 默认分组顺序（v2.0.20） */
+/* ---------------------------------------------- 默认分组顺序（v2.0.20 / v2.0.22） */
 
 /**
- * 把「系统工具 / 桌面收纳 / 文件与目录」提到侧栏最前面（顺序就是 `cfg.groups` 的数组顺序）。
+ * 把「桌面收纳 / 系统工具 / 文件与目录」提到侧栏最前面（顺序就是 `cfg.groups` 的数组顺序）。
  *
  * ★ 只跑一次（`settings.groupOrderRev`）：侧栏顺序允许用户手动拖（`reorderGroup()`），
  *   跑过一次之后就再也不干预 —— 否则每次启动都把人家拖好的顺序重置，那就成 bug 了。
  * ★ 不新建分组，只调整**已有的**那几组的相对位置；没有「桌面收纳」的配置保持原样。
+ * ★ rev 2（v2.0.22）：用户要求把「桌面收纳」从第二位挪到**最上面**，所以升一版再跑一次
+ *   （rev 1 是 tools/stash/files，rev 2 是 stash/tools/files）。
  */
-const GROUP_ORDER_REV = 1;
+const GROUP_ORDER_REV = 2;
 
 function ensureGroupOrder(cfg) {
   const out = { changed: false, note: '' };

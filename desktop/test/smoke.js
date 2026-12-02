@@ -131,18 +131,20 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       store.newItem('自制项', '🚀', 'app', 'notepad.exe'),
     ] }];
     const r1 = store.restoreDefaults(broken);
-    ok(r1.groupsAdded === 6, `缺失的 6 个默认分组被整组补回（实际 ${r1.groupsAdded}）`);
+    ok(r1.groupsAdded === 5, `缺失的 5 个默认分组被整组补回（实际 ${r1.groupsAdded}）`);
     ok(r1.itemsAdded > 0, `补回默认启动项 ${r1.itemsAdded} 个`);
     ok(broken.groups[0].id === 'mine' && broken.groups[0].items.length === 1,
       '★ 用户自建分组与自加项原样保留（恢复是加法，不是重置）');
     ok(broken.groups.some(g => g.id === 'files') && broken.groups.some(g => g.id === 'tools')
       && broken.groups.some(g => g.id === 'dev') && broken.groups.some(g => g.id === 'web')
-      && broken.groups.some(g => g.id === 'apps') && broken.groups.some(g => g.id === 'stash'),
-      '六个默认分组都回来了');
-    ok(broken.groups.filter(g => store.TOP_ORDER.includes(g.id)).map(g => g.id).join(',') === 'tools,stash,files',
-      `★ 补回的三组按 系统工具 → 桌面收纳 → 文件与目录 的相对顺序排在一起（当前：${broken.groups.map(g => g.name).join(' / ')}`);
+      && broken.groups.some(g => g.id === 'apps'),
+      '五个默认分组都回来了');
+    ok(!broken.groups.some(g => g.id === 'stash'),
+      '★ 「桌面收纳」不算默认分组 —— 它是按需创建的（没开启收纳就不该被补回来，否则侧栏多一格空的）');
+    ok(broken.groups.filter(g => store.TOP_ORDER.includes(g.id)).map(g => g.id).join(',') === 'tools,files',
+      `★ 补回的两组按 系统工具 → 文件与目录 的相对顺序排在一起（当前：${broken.groups.map(g => g.name).join(' / ')}`);
     ok(broken.groups.findIndex(g => g.id === 'files') < broken.groups.findIndex(g => g.id === 'dev'),
-      '★ 三组都在「开发」之前（用户自建的「我的分组」仍在原位，不被挪走）');
+      '★ 两组都在「开发」之前（用户自建的「我的分组」仍在原位，不被挪走）');
 
     // 幂等：再点一次不该重复添加
     const before = broken.groups.reduce((n, g) => n + g.items.length, 0);
@@ -818,7 +820,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     noWeb.groups = noWeb.groups.filter(g => g.id !== 'web');
     const r5w = store.ensureWebOrder(noWeb);
     ok(r5w.changed === true && r5w.added === 0, '没有该分组时不报错、不凭空建组');
-    ok(noWeb.groups.length === 5, '分组数没变');
+    ok(noWeb.groups.length === 4, '分组数没变');
 
     // 接线：必须跑在 whenReady 里，且排在 createWindow() 之前
     const mainSrcW = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
@@ -3764,42 +3766,40 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '重复组的项并入了默认 apps 组');
     }
 
-    // —— v2.0.20：三个默认分组固定在最前（系统工具 → 桌面收纳 → 文件与目录）+ 系统工具中文化 ——
+    // —— v2.0.20/v2.0.22：默认分组固定在侧栏最前（桌面收纳 → 系统工具 → 文件与目录）+ 系统工具中文化 ——
     {
-      // ① 新装顺序：用户明确要求这三组在最上面
+      // ① 新装顺序：用户明确要求「桌面收纳放到系统工具上面」
       const ids = store.buildGroups().map(g => g.id);
-      const iT = ids.indexOf('tools');
-      const iS = ids.indexOf('stash');
-      const iF = ids.indexOf('files');
-      ok(iT === 0 && iS === 1 && iF === 2,
-        `★ 新装侧栏顺序 = 系统工具 → 桌面收纳 → 文件与目录（当前前三位：${ids.slice(0, 3).join(' / ')}）`);
-      ok(store.TOP_ORDER.join(',') === 'tools,stash,files',
-        '★ TOP_ORDER 单一来源（buildGroups / ensureGroupOrder / topSlotIndex 都读它）');
-      ok(store.buildGroups().some(g => g.id === 'stash' && g.name === '桌面收纳' && g.items.length === 0),
-        '★ 新装就有空的「桌面收纳」格子（收纳之前也看得到这一组）');
+      ok(ids.slice(0, 2).join(',') === 'tools,files',
+        `★ 新装默认组顺序 = 系统工具 → 文件与目录（当前：${ids.slice(0, 3).join(' / ')}）`);
+      ok(!ids.includes('stash'),
+        '★★ 「桌面收纳」不是默认组 —— 没开启收纳就不该在侧栏占一格（用户要求「开启才显示」）');
+      ok(store.TOP_ORDER.join(',') === 'stash,tools,files',
+        '★ TOP_ORDER 单一来源（ensureGroupOrder / topSlotIndex 都读它），且收纳排最上');
 
-      // ② 存量迁移：把这三组提到最前，其余相对顺序不变
+      // ② 存量迁移：把已有分组按新顺序提到最前，其余相对顺序不变
       const old = store.defaultConfig();
-      old.settings = {};
-      old.groups = old.groups.slice().sort((a, b) => 0);          // 保持一份拷贝
-      const shuffled = ['dev', 'web', 'apps', 'files', 'stash', 'tools'].map(id => old.groups.find(g => g.id === id));
+      // ★ 桌面收纳不在默认组里了，老配置里那条是 ensureGroup 建的 —— 手造一个模拟存量
+      const stashGroup = { id: 'stash', name: '桌面收纳', icon: '🗂️', items: [{ id: 's1', name: 'x', path: 'C:\\x.lnk', type: 'app' }] };
+      const byId = Object.assign({ stash: stashGroup }, ...old.groups.map(g => ({ [g.id]: g })));
+      const shuffled = ['dev', 'web', 'apps', 'files', 'stash', 'tools'].map(id => byId[id]);
       const c = { settings: {}, groups: shuffled };
       const r1 = store.ensureGroupOrder(c);
-      ok(r1.changed === true && c.groups.slice(0, 3).map(g => g.id).join(',') === 'tools,stash,files',
-        '★ 存量配置一次性把三组提到最前（老配置里它们散在后面）');
+      ok(r1.changed === true && c.groups.slice(0, 3).map(g => g.id).join(',') === 'stash,tools,files',
+        `★★ 存量配置一次性把「桌面收纳 → 系统工具 → 文件与目录」提到最前（rev 2：收纳从第二位挪到最上，实际 ${c.groups.slice(0, 3).map(g => g.id).join(' / ')}）`);
       ok(c.groups.slice(3).map(g => g.id).join(',') === 'dev,web,apps',
         '其余分组之间的相对顺序原样保留（只提前、不乱序）');
-      ok(r1.note.includes('系统工具'), `迁移有可读的日志：${r1.note}`);
+      ok(r1.note.includes('桌面收纳'), `迁移有可读的日志：${r1.note}`);
       ok(store.ensureGroupOrder(c).changed === false,
         '★★ 只跑一次（groupOrderRev）—— 侧栏顺序允许用户手动拖，每次启动重置就是 bug');
       ok((() => { const ok2 = { settings: {}, groups: [] }; store.ensureGroupOrder(ok2); return ok2.settings.groupOrderRev === store.GROUP_ORDER_REV; })(),
         '即使没什么可挪也要落标记（否则每次启动都会白跑一遍）');
 
-      // ③ 首次收纳时新建的 stash 组也要落在第二位（不能 push 到末尾）
+      // ③ 首次收纳时新建的 stash 组必须落在**最上面**（不能 push 到末尾）
       const noStash = { settings: {}, groups: store.defaultConfig().groups.filter(g => g.id !== 'stash') };
       const g = store.ensureGroup(noStash, 'stash', '桌面收纳', '🗂️');
-      ok(g.id === 'stash' && noStash.groups[1] === g,
-        '★ 老配置第一次收纳时补建的「桌面收纳」直接落在第二位（不是拍到最末）');
+      ok(g.id === 'stash' && noStash.groups[0] === g,
+        '★★ 第一次收纳时建的「桌面收纳」直接落在第一位（用户要求它在系统工具上面）');
 
       // ④ 系统工具中文化：改前 42 项英文、改后剩 0
       const wn = require('../src/lib/winname');
@@ -3946,6 +3946,33 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ 图标已经提好的那条留下（不然用户点完去重会觉得图标变差了）');
       ok(dedupU.collectItems([{ id: 'g', name: 'G', items: [imgItem] }])[0].icon === imgItem.icon,
         '★ collectItems 要把 icon 带出去，否则 better() 根本看不到图标');
+    }
+
+    // —— v2.0.22：dev 模式不许碰系统级注册（开机自启 / 发送到）——
+    {
+      const mainBoot = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+      const autoFn = mainBoot.slice(mainBoot.indexOf('function applyAutostart('),
+        mainBoot.indexOf('function autostartState('));
+      ok(/if \(!app\.isPackaged\) return/.test(autoFn),
+        '★★ dev 模式直接拒绝设置开机自启 —— process.execPath 是 node_modules 里的 electron.exe，'
+        + '注册出去等于「每次开机弹一个测试实例」（真踩过：HKCU\\...\\Run 里多出 electron.app.Electron）');
+      ok(autoFn.indexOf('app.isPackaged') < autoFn.indexOf('setLoginItemSettings'),
+        '★ 这道闸必须在 setLoginItemSettings 之前');
+      const sendFn = mainBoot.slice(mainBoot.indexOf('async function applySendTo('),
+        mainBoot.indexOf('function sendToPathsFromArgs('));
+      ok(/!app\.isPackaged/.test(sendFn) && /applySendTo[\s\S]*electron\.exe/.test(mainBoot.slice(0, mainBoot.indexOf('async function applySendTo(')) + sendFn),
+        '★ 「发送到」同理：dev 会把用户的 SendTo\\快捷启动.lnk 覆盖成指向 electron.exe');
+      ok(!/applyAutostart\(true\)/.test(mainBoot.slice(0, mainBoot.indexOf('function applyAutostart('))),
+        '启动流程里不能再有裸的 applyAutostart(true) 绕过这道闸');
+
+      // 空的「桌面收纳」不占侧栏位置
+      const navSrcS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      ok(/if \(g\.id === 'stash' && !g\.items\.length\) return;/.test(navSrcS),
+        '★★ 空的「桌面收纳」不画到侧栏（用户要求「开启收纳才显示、关闭不显示」）');
+      ok(/cur\.id === 'stash' && !cur\.items\.length\)\) state\.active = 'all'/.test(navSrcS),
+        '★ 正在看收纳组时它被搬空（还原）→ 自动回到「全部」，不会停在一个已消失的分组上');
+      ok(!/g\.id === 'stash' \|\| g\.id === 'apps'/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8')),
+        '★ buildGroups 不再"单独放行空 stash"（它已经不是默认组了，改为首次收纳时按需创建）');
     }
 
     // —— v2.0.14 / v2.0.15：默认「文件与目录」含资源管理器那几个标准位置 ——

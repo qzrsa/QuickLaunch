@@ -394,6 +394,12 @@ function launcherExePath() {
 }
 
 function applyAutostart(enabled) {
+  // ★★ dev 模式绝不能注册开机自启：`process.execPath` 是
+  //   `node_modules\electron\dist\electron.exe`，注册出去等于「每次开机弹一个测试实例」。
+  //   这条真踩过一次 —— 注册表 HKCU\...\Run 里多出
+  //   `electron.app.Electron = "…\node_modules\electron\dist\electron.exe" --hidden`，
+  //   而正常安装版那条叫 `electron.app.QuickLaunch`，两条并存不看路径根本分不出来。
+  if (!app.isPackaged) return { ok: false, msg: '开发模式不改开机自启（会注册到 electron.exe）', dev: true };
   try {
     const target = launcherExePath();
     app.setLoginItemSettings({
@@ -476,6 +482,11 @@ function createSendToLink(lnkPath, target) {
  */
 async function applySendTo(enabled) {
   const lnkPath = sendToLinkPath();
+  // ★ dev 模式同理：会把用户 `SendTo\快捷启动.lnk` 覆盖成指向 electron.exe，
+  //   实测覆盖了安装版那条（目标原本是 `D:\Program Files\QuickLaunch\QuickLaunch.exe`）。
+  if (enabled && !app.isPackaged) {
+    return { ok: false, msg: '开发模式不改「发送到」快捷方式（会指向 electron.exe）', dev: true, path: lnkPath };
+  }
   try {
     if (!enabled) {
       try { fs.unlinkSync(lnkPath); } catch { /* 本来就没有 */ }
