@@ -184,6 +184,9 @@ const STASH_PROBE = !app.isPackaged && process.argv.includes('--stash-probe');
 // 开发期自检：--sync-probe 对账真实桌面 + 公共桌面 + 收纳目录，打印「还有几项没识别」后退出。
 // ★ 只读：一个文件都不动，也不写配置。
 const SYNC_PROBE = !app.isPackaged && process.argv.includes('--sync-probe');
+// 开发期自检：--dup-probe 跑一遍「清理重复项」的扫描，打印每组"留哪条 / 删哪条"后退出。
+// ★ 只读：只打印，不删任何项。
+const DUP_PROBE = !app.isPackaged && process.argv.includes('--dup-probe');
 if (STASH_PROBE) {
   // 造一个假桌面（含一个文件夹、一个 txt、一个 .url、一个 desktop.ini 当干扰），
   // 探针全程在这个目录上跑 —— 用户真实桌面上的图标一个都不动。
@@ -221,7 +224,7 @@ if (STASH_PROBE) {
 // ★★ 加新探针时把这个常量一起改 —— 漏了的话新探针会带上一次不确定的网络请求。
 const ANY_PROBE = !!SHOT || MENU_PROBE || IMPORT_PROBE || DRAG_PROBE || GROUP_PROBE
   || INFO_PROBE || RAIL_PROBE || SELECT_PROBE || SECOND_PROBE || UPDATE_PROBE || PERF_PROBE
-  || DROP_PROBE || STASH_PROBE || SYNC_PROBE;
+  || DROP_PROBE || STASH_PROBE || SYNC_PROBE || DUP_PROBE;
 
 /** 启动后多久才去静默检查更新。★ 刻意晚一点：启动那一刻最该做的事是把窗口画出来，
  *  而不是抢带宽；而且更新是"知道了就行"的信息，晚 8 秒没有任何损失。 */
@@ -1315,15 +1318,87 @@ async function importStashed(cfg, paths, emit, { recordIds = true } = {}) {
   return added;
 }
 
-/** 搬 + 收（一条路两处用）。 */
-async function stashInto(cfg, { desktop, dir, names, emit }) {
-  const r = stash.moveEntries(desktop, dir, names, {
-    fs,
-    onEach: (done, name, total) => { if (emit) emit({ phase: 'move', done, total, name }); },
-  });
-  let added = 0;
-  if (r.moved.length) added = await importStashed(cfg, r.moved.map(m => m.to), emit);
-  return { moved: r.moved.length, added, failed: r.failed };
+/**
+ * 「清理重复项」的唯一实现（IPC 与 `--dup-probe` 共用）。
+ * 判据全在 lib/dedup.js；这里只负责把 `.lnk` 的目标交给它（要起子进程批量解析）。
+ */
+async function scanDuplicates() {
+  try {
+    const cfg = store.load();
+    const items = dedup.collectItems(cfg.groups);
+    const lnks = dedup.shortcutsToResolve(items);
+    const map = lnks.length ? await importer.resolveShortcuts(lnks) : new Map();
+    const r = dedup.findDuplicates(items, map);
+    return {
+      ok: true,
+      total: r.total,
+      groups: r.groups.map(g => ({
+        keep: {
+          id: g.keep.id, name: g.keep.name, groupName: g.keep.groupName, path: g.keep.path,
+          // 名字结尾带 (2)/(3) 这类副本后缀 → 界面上标出来，用户一眼知道谁是被淘汰的副本
+          copy: dedup.copySuffix(g.keep.name),
+        },
+        dups: g.dups.map(d => ({
+          id: d.id, name: d.name, groupName: d.groupName, path: d.path, type: d.type,
+          copy: dedup.copySuffix(d.name),
+        })),
+      })),
+    };
+  } catch (e) {
+    return { ok: false, msg: e.message, groups: [], total: 0 };
+  }
+}
+
+/**
+ * 桌面（用户桌面 + 公共桌面）上**该被收走**的项。
+ *
+ * ★★ v2.0.25 纠正一个错误结论：以前写着"公共桌面 Users 组不可写、搬不动"，
+ *   那只证明了**不能创建文件**（`Set-Content` 报 Access Denied）。实际 ACL 是：
+ *   `QZRS` 对 `C:\Users\Public\Desktop` 与里面的文件都有
+ *   `Delete` + `DeleteSubdirectoriesAndFiles` —— **删除是允许的，只是不能新建**。
+ *   而"搬走"= 复制到收纳目录（自己的目录，可写）+ **删除源**，两条都不需要公共桌面的写权限。
+ *   所以公共桌面上的图标现在**也能收进收纳**，桌面能真的清空。
+ *   ★ 搬不动的那几项（个别文件 ACL 更严）会进 `failed`，由调用方退回"只导入启动项"。
+ */
+function stashTargets() {
+  const out = [];
+  for (const d of [userDesktopDir(), sharedDesktopDir()]) {
+    if (!d) continue;
+    for (const n of stash.plan(d, fs).names) out.push({ dir: d, name: n });
+  }
+  return out;
+}
+
+/**
+ * 搬一批桌面项进收纳目录，并收进「桌面收纳」分组。
+ * @param {{dir:string,name:string}[]} tasks 要搬的项（可跨多个桌面目录）
+ */
+async function stashTasks(cfg, tasks, emit) {
+  const sdir = stashDirOf(cfg);
+  const list = (tasks || []).filter(t => t && t.dir && t.name);
+  if (!list.length) return { moved: 0, added: 0, failed: [], dir: sdir };
+
+  const byDir = new Map();
+  for (const t of list) {
+    if (!byDir.has(t.dir)) byDir.set(t.dir, []);
+    byDir.get(t.dir).push(t.name);
+  }
+
+  const failed = [];
+  const movedTo = [];
+  let done = 0;
+  for (const [dir, names] of byDir) {
+    const r = stash.moveEntries(dir, sdir, names, {
+      fs,
+      onEach: (k, name) => { if (emit) emit({ phase: 'move', done: done + k, total: list.length, name }); },
+    });
+    done += names.length;   // 进度按"尝试过的条数"走：失败项也算走过，别让条卡在 99%
+    failed.push(...(r.failed || []).map(f => Object.assign({ dir }, f)));
+    movedTo.push(...r.moved.map(m => m.to));
+  }
+
+  const added = movedTo.length ? await importStashed(cfg, movedTo, emit) : 0;
+  return { moved: movedTo.length, added, failed, dir: sdir };
 }
 
 /**
@@ -1443,30 +1518,27 @@ async function desktopWatchTick() {
 
   console.log('[desk] 发现新增 ' + pass.length + ' 项：' + pass.map(x => x.name).join('、'));
 
-  // 能不能搬，取决于是哪个目录：公共桌面 Users 组不可写，只能导入启动项
-  const userDesk = userDesktopDir();
-  const movable = pass.filter(x => x.dir === userDesk);
-  const readonly = pass.filter(x => x.dir !== userDesk);
-
   // ① 接管桌面：新图标直接搬进收纳目录并收进「桌面收纳」分组（默认关）
-  //    ★ 只对用户桌面生效；公共桌面的图标搬不动，走下面的 ② 导入。
-  if (stashNew && movable.length) {
-    const sdir = stashDirOf(cfg);
+  //    ★ v2.0.25：**两个桌面都搬**。以前以为公共桌面"不可写"，实测 ACL 里
+  //      QZRS 有 Delete 权限 —— 只是不能新建文件；而搬走 = 复制 + 删源，不需要新建。
+  //      搬不动的那几项（个别 ACL 更严的）退回 ② 只导入启动项。
+  let rest = pass;
+  if (stashNew && pass.length) {
     try {
-      const names = movable.map(x => x.name);
-      const r = await stashInto(cfg, { desktop: userDesk, dir: sdir, names, emit: null });
+      const r = await stashTasks(cfg, pass.map(x => ({ dir: x.dir, name: x.name })), null);
       if (r.moved) {
-        console.log('[desk] 已收进收纳 ' + r.moved + ' 项 → ' + sdir
+        console.log('[desk] 已收进收纳 ' + r.moved + ' 项 → ' + r.dir
           + (r.failed.length ? '，' + r.failed.length + ' 项没搬动' : ''));
       }
+      const badKeys = new Set((r.failed || []).map(f => f.dir + '|' + f.name));
+      rest = pass.filter(x => badKeys.has(x.dir + '|' + x.name));
     } catch (e) {
       console.warn('[desk] 收进收纳失败：', e.message);
     }
     try { win?.webContents.send('ql:config-changed'); } catch { /* noop */ }
   }
 
-  // ② 导入启动项：接管关闭时是全部；接管打开时只剩「搬不走的」那些（公共桌面）
-  const rest = stashNew ? readonly : pass;
+  // ② 导入启动项：接管关闭时是全部；接管打开时只剩「搬不动的」那些
   if (!rest.length) return;
   try {
     const paths = rest.map(x => path.join(x.dir, x.name));
@@ -1476,7 +1548,7 @@ async function desktopWatchTick() {
       await finalizeImport(cfg, r, { groupId: null });
       console.log('[desk] 已导入 ' + r.items.length + ' 项'
         + (r.skipped.length ? '，跳过重复 ' + r.skipped.length : '')
-        + (readonly.length ? '（含公共桌面 ' + readonly.length + ' 项，无法搬走只导入）' : ''));
+        + (stashNew ? '（搬不动、只导入 ' + rest.length + ' 项）' : ''));
     }
     try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
   } catch (e) {
@@ -1728,18 +1800,20 @@ function registerIpc() {
       const cfg = store.load();
       const dir = stashDirOf(cfg);
       const desktop = userDesktopDir();
-      const p = stash.plan(desktop, fs);
-      // ★ 公共桌面（%PUBLIC%\Desktop）里的图标也会显示在桌面上，但那个目录 **Users 组不可写**
-      //   （实测创建文件即 Access Denied），所以搬不走 —— 只能数出来告诉用户，别让他以为漏搬了。
       const shared = sharedDesktopDir();
-      const sp = shared ? stash.plan(shared, fs) : { names: [] };
+      // ★ v2.0.25：两个桌面的项**都算进 count**，因为它们都能被收走。
+      //   以前 count 只数用户桌面、公共桌面单独报 sharedCount 且注明"搬不动" ——
+      //   那个结论是错的：公共桌面不能**新建**文件，但 ACL 给了 Delete，"删源"完全可以。
+      const all = stashTargets();
+      const pub = all.filter(t => t.dir === shared);
       return {
         ok: true, dir, desktop, shared,
-        count: p.names.length,
-        names: p.names.slice(0, 60),
-        more: Math.max(0, p.names.length - 60),
-        sharedCount: sp.names.length,
-        sharedNames: sp.names.slice(0, 20),
+        count: all.length,
+        names: all.slice(0, 60).map(t => t.name),
+        more: Math.max(0, all.length - 60),
+        sharedCount: pub.length,
+        sharedNames: pub.slice(0, 20).map(t => t.name),
+        ownCount: all.length - pub.length,
         inStash: stash.listEntries(dir, fs).length,
       };
     } catch (e) {
@@ -1764,21 +1838,36 @@ function registerIpc() {
     try {
       const cfg = store.load();
       const dir = stashDirOf(cfg);
-      // ★ 搬文件只能动**用户桌面**：`%PUBLIC%\Desktop` 是 Users 只读，
-      //   stash.moveEntries 那里会一路报 Access Denied（见 sharedDesktopDir 的注释）。
-      const desktop = userDesktopDir();
-      const p = stash.plan(desktop, fs);
-      if (!p.names.length) return { ok: true, moved: 0, added: 0, dir, msg: '桌面已经是干净的了' };
+      // ★ v2.0.25：两个桌面一起收（公共桌面有 Delete 权限，搬得动）。
+      const targets = stashTargets();
+      if (!targets.length) return { ok: true, moved: 0, added: 0, dir, msg: '桌面已经是干净的了' };
 
       let backup = '';
       try { backup = writeConfigBackup(cfg, 'stash'); }
       catch (e) { return { ok: false, msg: '备份没写成，已放弃这次收纳：' + e.message }; }
 
-      stashProgress({ phase: 'move', done: 0, total: p.names.length });
-      const r = await stashInto(cfg, { desktop, dir, names: p.names, emit: stashProgress });
+      stashProgress({ phase: 'move', done: 0, total: targets.length });
+      const r = await stashTasks(cfg, targets, stashProgress);
+
+      // 个别搬不动的（权限更严 / 被占用）：文件留在桌面，但**至少让它能在启动器里找到**
+      if (r.failed.length) {
+        try {
+          const paths = r.failed.map(f => path.join(f.dir, f.name));
+          const existing = cfg.groups.flatMap(g => g.items || []);
+          const im = await importer.buildItems({ paths, existing });
+          if (im.items.length) await finalizeImport(cfg, im, { groupId: null });
+          console.log('[stash] ' + r.failed.length + ' 项没搬动，已改为只导入启动项');
+        } catch (e) {
+          console.warn('[stash] 搬不动的项导入失败：', e.message);
+        }
+      }
+
       if (!r.moved) {
         stashProgress({ phase: 'done', done: 0, total: 0 });
-        return { ok: false, msg: '一个都没搬成功：' + ((r.failed[0] && r.failed[0].reason) || '未知原因'), dir, failed: r.failed };
+        return {
+          ok: false, dir, failed: r.failed,
+          msg: '一个都没搬成功：' + ((r.failed[0] && r.failed[0].reason) || '未知原因'),
+        };
       }
 
       stashProgress({ phase: 'done', done: r.moved, total: r.moved });
@@ -1786,7 +1875,7 @@ function registerIpc() {
       try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
       return {
         ok: true, moved: r.moved, added: r.added, failed: r.failed, dir, backup,
-        skipped: p.skipped.length,
+        stayed: r.failed.length,
       };
     } catch (e) {
       stashProgress({ phase: 'done', done: 0, total: 0 });
@@ -1798,7 +1887,8 @@ function registerIpc() {
     try {
       const cfg = store.load();
       const dir = stashDirOf(cfg);
-      // 还原同样只往用户桌面搬（公共桌面不可写）
+      // 还原一律搬回**用户桌面**（不改回公共桌面：那是全机器共享的位置，
+      // 往里放东西需要管理员权限，而用户的桌面本人才看得见）
       const desktop = userDesktopDir();
       const names = stash.listEntries(dir, fs);
       stashProgress({ phase: 'restore', done: 0, total: names.length });
@@ -1915,29 +2005,7 @@ function registerIpc() {
    * 判据在 lib/dedup.js：类型 + 解析后的目标 + 参数 —— 参数不同一律不算重复
    * （`Command Prompt` 与 `Developer Command Prompt` 都指向 cmd.exe，后者带一堆 /k 参数）。
    */
-  ipcMain.handle('ql:dup:scan', async () => {
-    try {
-      const cfg = store.load();
-      const items = dedup.collectItems(cfg.groups);
-      const lnks = dedup.shortcutsToResolve(items);
-      const map = lnks.length ? await importer.resolveShortcuts(lnks) : new Map();
-      const r = dedup.findDuplicates(items, map);
-      return {
-        ok: true,
-        total: r.total,
-        groups: r.groups.map(g => ({
-          keep: {
-            id: g.keep.id, name: g.keep.name, groupName: g.keep.groupName, path: g.keep.path,
-          },
-          dups: g.dups.map(d => ({
-            id: d.id, name: d.name, groupName: d.groupName, path: d.path, type: d.type,
-          })),
-        })),
-      };
-    } catch (e) {
-      return { ok: false, msg: e.message, groups: [], total: 0 };
-    }
-  });
+  ipcMain.handle('ql:dup:scan', () => scanDuplicates());
 
   ipcMain.handle('ql:dup:apply', (_e, ids) => {
     try {
@@ -2233,6 +2301,28 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     createWindow();
     createTray();
+    if (DUP_PROBE) {
+      // 只读自检：打印每组"留哪条 / 删哪条"，重点看**带 (n) 副本后缀的有没有被留下**。
+      setTimeout(async () => {
+        const r = await scanDuplicates();
+        if (!r.ok) {
+          console.log('[dup-probe] 失败：' + r.msg);
+        } else {
+          console.log('[dup-probe] 重复组 =', r.groups.length, '| 待删 =', r.total);
+          for (const g of r.groups) {
+            const k = dedup.copySuffix(g.keep.name) ? '★副本' : ' 正常';
+            console.log(`[dup-probe] ${k} 留：${g.keep.name} [${g.keep.groupName}] ${g.keep.path}`);
+            for (const d of g.dups) {
+              const dn = dedup.copySuffix(d.name) ? '副本' : '正常';
+              console.log(`[dup-probe]      删(${dn})：${d.name} [${d.groupName}] ${d.path}`);
+            }
+          }
+          const bad = r.groups.filter(g => dedup.copySuffix(g.keep.name));
+          console.log('[dup-probe] 留下了副本项的组 =', bad.length, bad.length ? '★ 有问题' : '（正常）');
+        }
+        try { app.quit(); } catch { /* noop */ }
+      }, 300);
+    }
     if (SYNC_PROBE) {
       // 只读自检：**不建窗口的活**——直接对账真实桌面 + 公共桌面 + 收纳目录，
       // 打印"还有几项没识别"，然后退出。改的是真实目录（只读），不改配置。

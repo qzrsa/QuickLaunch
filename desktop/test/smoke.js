@@ -4226,8 +4226,22 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       // ② 接管桌面：开关默认关、只认桌面同步；开启后新图标进收纳而不是留在桌面
       ok(store.defaultConfig().settings.desktopStashNew === false,
         '★ 「新图标直接收进收纳」默认关（文件从桌面消失必须用户主动要）');
-      ok(/if \(stashNew && movable\.length\) \{[\s\S]{0,400}stashInto\(cfg, \{ desktop: userDesk, dir: sdir/.test(mainSrcC),
-        '★ 桌面同步 tick 里：开了这个开关就走 stashInto（搬进收纳 + 收进分组）');
+      // ★ v2.0.25：公共桌面也能搬（ACL 给了 Delete，只是不能新建）→ 不再分 movable/readonly
+      ok(/if \(stashNew && pass\.length\) \{[\s\S]{0,500}stashTasks\(cfg, pass\.map\(x => \(\{ dir: x\.dir, name: x\.name \}\)\)/.test(mainSrcC),
+        '★ 桌面同步 tick 里：开了这个开关就走 stashTasks（两个桌面的项一起搬进收纳 + 收进分组）');
+      ok(!/stashInto\(/.test(mainSrcC) && !/movable\.length/.test(mainSrcC),
+        '★★ 旧的 stashInto（只搬用户桌面）与 movable/readonly 分流已彻底删掉 —— 留着就会「公共桌面的图标永远搬不走」');
+      ok(/function stashTargets\(\)[\s\S]{0,400}userDesktopDir\(\), sharedDesktopDir\(\)/.test(mainSrcC),
+        '★★ stashTargets 必须同时收用户桌面与公共桌面');
+      ok(/function stashTasks\(cfg, tasks, emit\)[\s\S]{0,1200}for \(const \[dir, names\] of byDir\)/.test(mainSrcC),
+        'stashTasks 按目录分组搬（两个桌面各调一次 moveEntries）');
+      ok(/ql:stash:run[\s\S]{0,600}const targets = stashTargets\(\)/.test(mainSrcC),
+        '★ 「收纳」按钮也走 stashTargets（否则手动点收纳只清用户桌面，公共桌面那份永远在）');
+      ok(/ql:stash:info[\s\S]{0,1200}count: all\.length/.test(mainSrcC)
+        && /ql:stash:info[\s\S]{0,1200}ownCount: all\.length - pub\.length/.test(mainSrcC),
+        '★ 收纳信息里的 count 含两个桌面，公共桌面单列 sharedCount');
+      ok(/\$\{r\.sharedCount\} 项（也能一起收）/.test(appSrcS),
+        '界面文案说清「公共桌面这几项也能一起收」（不是"搬不动"）');
       const watchAt = mainSrcC.indexOf('async function desktopWatchTick');
       const watchSrc = mainSrcC.slice(watchAt, watchAt + 2000);
       ok(watchSrc.indexOf('desktopStashNew') < watchSrc.indexOf('importer.buildItems'),
@@ -4245,9 +4259,9 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ preload 的 EVENTS 登记了 ql:stash-progress（漏了渲染层一个字都收不到）');
       ok(/API\.on\('ql:stash-progress'/.test(appSrcS) && /stashBar/.test(appSrcS),
         '渲染层接进度并画条');
-      ok(/onEach: \(done, name, total\) => \{ if \(emit\) emit\(\{ phase: 'move'/.test(mainSrcC)
+      ok(/onEach: \(k, name\) => \{ if \(emit\) emit\(\{ phase: 'move'[\s\S]{0,80}total: list\.length/.test(mainSrcC)
         && /phase: 'restore'/.test(mainSrcC),
-        '搬与还原都推进度（不是只在收纳时推）');
+        '搬与还原都推进度（不是只在收纳时推）；跨目录搬时进度按累计条数算，别每换一个目录就从 0 重数');
       ok(/function stashBusy[\s\S]{0,300}disabled = !!on/.test(appSrcS),
         '★ 跑的时候按钮置灰（防止连点两次搬两遍）');
 
@@ -4323,20 +4337,21 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★★ 桌面监控同时盯用户桌面与公共桌面（前者由 app.getPath 拿、后者单独算）');
       ok(/deskWatchBase = new Map\(dirs\.map/.test(mainSrcC) && /deskWatchBase\.set\(dir, cur\)/.test(mainSrcC),
         '★ 基线按目录各存一份（Map<dir, Set<name>>），逐目录 diff 才不会张冠李戴');
-      ok(/const movable = pass\.filter\(x => x\.dir === userDesk\)/.test(mainSrcC)
-        && /const readonly = pass\.filter\(x => x\.dir !== userDesk\)/.test(mainSrcC),
-        '★★ 公共桌面的项只导入、不搬（Users 组对那个目录不可写）');
+      // ★★ v2.0.25：公共桌面**能删**（ACL 给了 Delete，只是不能新建文件）→ 不再分 movable/readonly
+      ok(!/const movable = pass\.filter/.test(mainSrcC) && !/const readonly = pass\.filter/.test(mainSrcC),
+        '★★ 公共桌面也一起搬（"不能新建文件" ≠ "不能删"；搬走 = 复制 + 删源，两步都不需要写权限）');
 
-      // ⑤ 收纳 / 还原只能动用户桌面
+      // ⑤ 收纳搬两个桌面、还原只回用户桌面
       const runAtX = mainSrcC.indexOf("ipcMain.handle('ql:stash:run'");
-      const runSrcX = runAtX >= 0 ? mainSrcC.slice(runAtX, runAtX + 600) : '';
-      ok(runSrcX.includes('userDesktopDir()') && runSrcX.indexOf('desktopDirOf()') < 0,
-        '★★ 收纳只搬用户桌面（公共桌面搬不动，硬搬一路 Access Denied）');
+      const runSrcX = runAtX >= 0 ? mainSrcC.slice(runAtX, runAtX + 900) : '';
+      ok(runSrcX.includes('stashTargets()'),
+        '★★ 收纳时用户桌面与公共桌面一起搬（以前只搬用户桌面，公共桌面那份永远留在桌上）');
       const backAtX = mainSrcC.indexOf("ipcMain.handle('ql:stash:restore'");
-      const backSrcX = backAtX >= 0 ? mainSrcC.slice(backAtX, backAtX + 400) : '';
-      ok(backSrcX.indexOf('desktopDirOf()') < 0, '★ 还原同样只往用户桌面搬');
-      ok(/sharedCount: sp\.names\.length/.test(mainSrcC),
-        '「桌面还剩几项」里带上公共桌面搬不动的项数（否则用户以为漏搬了）');
+      const backSrcX = backAtX >= 0 ? mainSrcC.slice(backAtX, backAtX + 600) : '';
+      ok(backSrcX.includes('userDesktopDir()') && backSrcX.indexOf('desktopDirOf()') < 0,
+        '★ 还原只往用户桌面搬（公共桌面往里放东西要管理员权限，且那是全机器共享的位置）');
+      ok(/sharedCount: pub\.length/.test(mainSrcC) && /ownCount: all\.length - pub\.length/.test(mainSrcC),
+        '「桌面还剩几项」拆出公共桌面占几项（数得清，用户才知道为什么还有）');
 
       // ⑥ 补全是「补索引」，不是搬文件：只读磁盘 + 只加启动项；且**三个来源**都要扫
       ok(/ipcMain\.handle\('ql:stash:sync-scan', \(\) => scanUnrecognized\(\)\)/.test(mainSrcC)
@@ -4448,6 +4463,26 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '收藏优先于「直接指向 exe」');
       ok(dedup.better({ id: 'n', path: 'C:\\a.exe', useCount: 9 }, { id: 'o', path: 'C:\\a.exe' }).id === 'n',
         '都没收藏时，用得多的留下');
+
+      // ②-b v2.0.25：名字结尾的 (2)/(3) 是**副本**，优先淘汰带副本后缀的那条
+      ok(dedup.copySuffix('Gopeed (2)') === 2, '★ 认全角/半角括号 + 结尾数字');
+      ok(dedup.copySuffix('QQ（3）') === 3, '全角括号也认');
+      ok(dedup.copySuffix('  X ( 12 )  ') === 12, '首尾空格、括号内空格都不影响');
+      ok(dedup.copySuffix('百度网盘') === 0, '普通中文名不算副本');
+      ok(dedup.copySuffix('Intel(R) Graphics') === 0,
+        '★★ 括号在中间、后面还有字的**不是**副本（按"结尾括号数字"判，别误伤 Intel(R) / 7-Zip (x64)）');
+      ok(dedup.copySuffix('7-Zip (x64)') === 0, '7-Zip (x64) 同理，不是副本');
+      ok(dedup.copySuffix('') === 0 && dedup.copySuffix(null) === 0, '空名/缺名不炸');
+      ok(dedup.better(
+        { id: 'p', name: 'Gopeed (2)', path: 'C:\\a.exe', icon: 'data:image/png;base64,AA' },
+        { id: 'q', name: 'Gopeed', path: 'C:\\a.exe', icon: '📦' },
+      ).id === 'q',
+        '★★ 副本 + 有真图标  打不过  原件 + emoji —— 用户要的是「优先清理 (2) 的」');
+      ok(dedup.better(
+        { id: 'r', name: 'Gopeed (2)', path: 'C:\\a.exe', favorite: true },
+        { id: 's', name: 'Gopeed', path: 'C:\\a.exe' },
+      ).id === 'r',
+        '收藏还是最优先（用户手动钉住的副本不动它）');
 
       // ③ 分组结果：一条留下、其余全进 removeIds；干净项一个都不动
       const found = dedup.findDuplicates([

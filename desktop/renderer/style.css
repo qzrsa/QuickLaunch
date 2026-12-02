@@ -919,6 +919,8 @@ body.edit-mode .content { padding-bottom: 108px; }
 .prune-sec em { font-style: normal; font-weight: 400; font-size: 11px; color: var(--text-3); }
 .prune-sec.warn { color: var(--warn); }
 .scan-item .gsrc { font-weight: 400; color: var(--text-3); font-size: 11px; margin-left: 7px; }
+/* 「副本 2」这种标记：提示用户这一条名字带 (2)，清理时会优先淘汰它 */
+.gsrc.copy { color: var(--warn); background: var(--warn-soft); border-radius: 5px; padding: 0 5px; }
 .src-tag.bad { background: var(--danger-soft); color: var(--danger); }
 .src-tag.warn { background: var(--warn-soft); color: var(--warn); }
 .scan-item.warn .cb { border-color: var(--warn); }

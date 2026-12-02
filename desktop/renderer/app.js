@@ -1947,16 +1947,18 @@ async function openDupScan() {
 function renderDupList() {
   const p = dupPreview;
   if (!p) return;
+  // 副本标记：名字结尾是 (2)/(3) 这类 → 这一组优先淘汰它，界面上明示，免得用户以为选错了
+  const cp = n => (n ? `<span class="gsrc copy">副本 ${n}</span>` : '');
   $('#dupList').innerHTML = p.groups.map((g, gi) => {
     const head = `<div class="prune-sec">第 ${gi + 1} 组 · 保留
-      <b>${esc(g.keep.name)}</b>
+      <b>${esc(g.keep.name)}</b>${cp(g.keep.copy)}
       <em>${esc(g.keep.groupName)} · ${esc(g.keep.path)}</em></div>`;
     const rows = g.dups.map(d => {
       const on = p.picked.has(d.id);
       return `<div class="scan-item${on ? ' on' : ''}" data-id="${d.id}">
         <div class="cb">${on ? '✓' : ''}</div>
         <div class="si-txt">
-          <b>${esc(d.name)}<span class="gsrc">${esc(d.groupName)}</span></b>
+          <b>${esc(d.name)}${cp(d.copy)}<span class="gsrc">${esc(d.groupName)}</span></b>
           <span>${esc(d.path)}</span>
         </div>
       </div>`;
@@ -1964,7 +1966,9 @@ function renderDupList() {
     return head + rows;
   }).join('');
   $('#dupCount').textContent = `已选 ${p.picked.size} 项`;
-  $('#dupSub').textContent = `共 ${p.groups.length} 组重复 · 勾掉哪条就保留哪条`;
+  const nCopy = p.groups.reduce((n, g) => n + g.dups.filter(d => d.copy).length, 0);
+  $('#dupSub').textContent = `共 ${p.groups.length} 组重复 · 勾掉哪条就保留哪条`
+    + (nCopy ? ` · 其中 ${nCopy} 项是带 (2) 的副本` : '');
   $('#btnDupGo').disabled = !p.picked.size;
 }
 
@@ -2847,10 +2851,10 @@ async function refreshStashInfo() {
   const base = r.count
     ? `目录：${r.dir}　·　桌面还有 ${r.count} 项可收纳`
     : `目录：${r.dir}　·　桌面已经干净了`;
-  // ★ 公共桌面（%PUBLIC%\Desktop）里的图标在桌面上也看得见，但那个目录 Users 组不可写 ——
-  //   搬不走。这里明说出来，免得用户以为"漏搬了"。
+  // ★ v2.0.25：公共桌面（%PUBLIC%\Desktop）的项**也能收**（ACL 给了 Delete，
+  //   只是不能新建文件；搬走 = 复制 + 删源，两样都不需要写权限）。这里只说明它占了几项。
   const sharedTail = r.sharedCount
-    ? `　·　公共桌面另有 ${r.sharedCount} 项（系统只读目录，搬不动）`
+    ? `　·　含公共桌面 ${r.sharedCount} 项（也能一起收）`
     : '';
   el.textContent = base + sharedTail;
 }
@@ -2874,7 +2878,7 @@ async function runStash() {
 
   const names = info.names.slice(0, 5).join('、') + (info.count > 5 ? ` 等 ${info.count} 项` : '');
   const sharedNote = info.sharedCount
-    ? `\n\n★ 公共桌面（%PUBLIC%\\Desktop）里还有 ${info.sharedCount} 项搬不动 —— 那是系统只读目录，它们会留在桌面上。`
+    ? `\n\n★ 其中 ${info.sharedCount} 项在公共桌面（%PUBLIC%\\Desktop），会一起搬走；个别权限更严的搬不动，就只加进启动器、文件留在桌上。`
     : '';
   const yes = await confirmDialog({
     icon: '🗂️',
@@ -4067,28 +4071,33 @@ function bind() {
     API.on('ql:stash-progress', p => { if (p) prog.push(`${p.phase}:${p.done}/${p.total}`); });
 
     // —— 端到端往返（跑在主进程造的假桌面上，不碰真实桌面）——
+    //   ★ v2.0.25：假公共桌面里也放了 1 项，它**必须一起被搬走**（ACL 有 Delete 权限）；
+    //     以前这里写着"搬不动"，探针也就只断言"用户桌面那 3 项搬走了"，掩盖了那个错判。
     const before = await API.stashInfo();
-    console.log('[stash-probe] 计划 =', before.count, '项：', (before.names || []).join('、'));
+    console.log('[stash-probe] 计划 =', before.count, '项（含公共桌面', before.sharedCount, '）：',
+      (before.names || []).join('、'));
     const run = await API.stashRun();
     console.log('[stash-probe] 收纳 =', JSON.stringify({
       ok: run.ok, moved: run.moved, added: run.added, dir: run.dir,
-      failed: (run.failed || []).length, msg: run.msg || '',
+      failed: (run.failed || []).length, stayed: run.stayed, msg: run.msg || '',
     }));
     console.log('[stash-probe] 进度事件 =', prog.join(' '));
     console.log('[stash-probe] 进度覆盖搬运与提图标 =',
       prog.some(x => x.startsWith('move:')) && prog.some(x => x.startsWith('icons:')) && prog.some(x => x.startsWith('done:')));
     const mid = await API.stashInfo();
-    console.log('[stash-probe] 收纳后：桌面剩', mid.count, '| 收纳目录有', mid.inStash);
+    console.log('[stash-probe] 收纳后：桌面剩', mid.count, '| 其中公共桌面', mid.sharedCount, '| 收纳目录有', mid.inStash);
+    // ★★ v2.0.25 的核心断言：公共桌面也被搬空了。不成立 = 用户点「收纳」后桌上还有图标赖着。
+    console.log('[stash-probe] 公共桌面已搬空 =', mid.sharedCount === 0,
+      '| 两个桌面都空了 =', mid.count === 0);
     const cfg1 = await API.getConfig();
     const g1 = (cfg1.groups || []).find(x => x.id === 'stash');
     console.log('[stash-probe] 分组 =', g1 ? `${g1.name} / ${(g1.items || []).length} 项：${(g1.items || []).map(i => i.name).join('、')}` : '(没建)');
+    const pubInGroup = (g1 && (g1.items || []).some(it => /example\.org/i.test(String(it.path || '')))) || false;
+    console.log('[stash-probe] 公共桌面那条也进了收纳组 =', pubInGroup);
 
     // —— 补全未识别的项（v2.0.23 / v2.0.24）：桌面 + 公共桌面 + 收纳目录三处对账 ——
-    //   探针预置了 2 个"启动器不知道"的条目：
-    //     收纳目录里的「游离的旧文件.txt」→ 该进「桌面收纳」组
-    //     （假）公共桌面里的「公共桌面的示例.url」→ 该按分类进别处，且**不许记 stashIds**
-    //   ★ 断言"正好 2 项"：多了说明比对口径和导入侧飘了（同一样东西会被再导一遍），
-    //     少了说明差集算漏了。
+    //   探针预置了 2 个"启动器不知道"的条目，但已经收纳这一圈把公共桌面那项吃掉了，
+    //   所以此刻**只剩**收纳目录里的「游离的旧文件.txt」还是"未识别"。
     const sc = await API.stashSyncScan();
     console.log('[stash-probe] 补全扫描 =', JSON.stringify({
       ok: sc.ok, total: sc.total, inApp: sc.inApp, count: sc.count,
@@ -4124,10 +4133,11 @@ function bind() {
     const cfg2 = await API.getConfig();
     const g2 = (cfg2.groups || []).find(x => x.id === 'stash');
     console.log('[stash-probe] 还原后：桌面', after.count, '| 收纳目录', after.inStash, '| 分组项', g2 ? (g2.items || []).length : 0);
-    // ★★ 还原只能撤「这次收纳收进来的」；那条来自公共桌面的网址没搬过文件，
-    //    必须还在配置里（以前把桌面来源也记进 stashIds 的话，这里会被一起删掉）。
+    // ★ 还原 = 撤销这次收纳：公共桌面那条是**这次真搬进来的**（记了 stashIds），
+    //   所以它会被一起撤项、文件搬回用户桌面 —— 之后它会重新变成"未识别"，这是还原的应有语义。
     const deskKept = (cfg2.groups || []).some(g => (g.items || []).some(it => /example\.org/i.test(String(it.path || ''))));
-    console.log('[stash-probe] 还原后「桌面来源」那条还在 =', deskKept);
+    console.log('[stash-probe] 还原后那条网址还在配置里 =', deskKept,
+      '(应为 false —— 它这次是真搬进来的，跟着撤销；撤回桌面的文件会被「补全未识别的项」再认出来)');
 
     // —— 快照：设置里只显示 3 条，全部进独立窗口 ——
     await refreshClassifySnaps();
@@ -4144,24 +4154,26 @@ function bind() {
     console.log('[stash-probe] 快照窗口截图 =', rs && rs.ok ? 'ok' : '失败');
     $('#snapOverlay').hidden = true;
 
-    // 收纳目录里预置了 1 个游离文件（还原时会跟着搬回桌面 → 桌面比开始时多 1 项），
-    // 假公共桌面里预置了 1 个网址（还原**不该**碰它，因为它的文件没搬过）。
+    // 收纳目录里预置了 1 个游离文件（还原时会跟着搬回桌面 → 桌面比开始时多 1 项）。
+    // ★ 假公共桌面那 1 项已经被上面的「收纳」搬走了 —— 所以它不再算"未识别"，
+    //   这正好顺带证明 v2.0.25 的改动生效（旧版它会被留在公共桌面上、只能靠补全导入）。
     const ORPHAN = 1;
-    const PUB = 1;
     const syncBeforeItems = (g1 && (g1.items || []).length) || 0;
-    const syncOk = !!sc.ok && sc.count === ORPHAN + PUB
-      && (sc.byWhere || {}).shared === PUB
-      && ap.ok === true && ap.added === ORPHAN + PUB
-      && ap.fromStash === ORPHAN && ap.fromDesk === PUB
+    const syncOk = !!sc.ok && sc.count === ORPHAN
+      && (sc.byWhere || {}).stash === ORPHAN && (sc.byWhere || {}).shared === 0
+      && ap.ok === true && ap.added === ORPHAN
+      && ap.fromStash === ORPHAN && ap.fromDesk === 0
       && itemsAfterSync === syncBeforeItems + ORPHAN
       && sc2.count === 0;
     console.log('[stash-probe] 同步链路 =', syncOk ? '通过' : '★ 有问题',
-      `(扫描 ${sc.count}/${ORPHAN + PUB}、导入 ${ap.added}（收纳 ${ap.fromStash} + 桌面 ${ap.fromDesk}）、`
+      `(扫描 ${sc.count}/${ORPHAN}、导入 ${ap.added}（收纳 ${ap.fromStash} + 桌面 ${ap.fromDesk}）、`
       + `分组 ${syncBeforeItems}→${itemsAfterSync}、再扫 ${sc2.count})`);
     console.log('[stash-probe] 判定 =',
-      run.ok && run.moved === before.count && back.ok
+      run.ok && run.moved === before.count
+        && mid.count === 0 && mid.sharedCount === 0 && pubInGroup
+        && back.ok
         && after.count === before.count + ORPHAN && after.inStash === 0
-        && (!g2 || (g2.items || []).length === 0) && syncOk && deskKept ? '通过' : '★ 有问题');
+        && (!g2 || (g2.items || []).length === 0) && syncOk ? '通过' : '★ 有问题');
     console.log('[stash-probe] done');
     try { await API.quit(); } catch { /* noop */ }
   });

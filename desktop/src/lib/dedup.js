@@ -70,17 +70,43 @@ function identityOf(it, resolved) {
 }
 
 /**
- * 挑一个"留着更合适"的：收藏 > 用过 > 直接指向 exe（不是 .lnk）> 图标已提好 > 建得早。
+ * 名字末尾的「副本后缀」：`Gopeed (2)` / `快捷方式(2)` / `新建文本文档 （3）` → 返回那个数字，没有就是 0。
+ *
+ * ★ 为什么要认它（v2.0.25 用户明确要求：「清理重复项 优先清理 快捷方式(2) 带 (2) 的这种」）：
+ *   「清理重复项」以前只看身份，同身份两条里谁的图标好、谁建得早，就留谁 ——
+ *   于是经常**把 `xxx (2)` 留下、把 `xxx` 删掉**，用户清完一看：名字全带 (2)。
+ *   `(n)` 后缀本身就是"这是复制品"的标记，除了被收藏，一律优先删它。
+ * ★ 只认**结尾**的括号数字：`Intel(R) Graphics`、`7-Zip (x64)`、`Notepad++ (7.9)`
+ *   都不会命中（数字后面必须紧跟右括号）。
+ */
+const COPY_SUFFIX_RE = /[\s]*[(（]\s*(\d{1,3})\s*[)）]\s*$/;
+
+function copySuffix(name) {
+  const m = String(name || '').trim().match(COPY_SUFFIX_RE);
+  return m ? Number(m[1]) || 0 : 0;
+}
+
+/**
+ * 挑一个"留着更合适"的：收藏 > **不是副本** > 用过 > 直接指向 exe（不是 .lnk）> 图标已提好 > 建得早。
  * ★ 图标那条是 v2.0.21 补的：`.url` 项的 type 修好之后，它和原来的 `steam://` 项
  *   变成同一个身份（能判重了），但其中一条可能只有 🌐 emoji、另一条已经提好了真实图标。
  *   不留好图标那条，用户点完「清理重复项」会觉得图标"变差了"。
+ * ★★ 副本后缀是 v2.0.25 补的，权重 **-3000 - n**：
+ *   - 比「用过 300 次」（+3000）还重 → 名字带 `(n)` 的一律当被删的那条，除非它被收藏；
+ *   - 远小于收藏的 1e6 → 收藏项绝不因为名字难看被删；
+ *   - 两条都带后缀（`A (2)` 与 `A (3)`）时数字小的优先留（2 留、3 删）。
  */
 function better(a, b) {
   const hasImg = x => String((x && x.icon) || '').startsWith('data:image/');
-  const score = x => (x.favorite ? 1e6 : 0) + (x.useCount || 0) * 10
-    + (/\.(lnk|url)$/i.test(x.path || '') ? 0 : 100)
-    + (hasImg(x) ? 60 : 0)
-    + (x.createdAt ? -x.createdAt / 1e9 : 0);
+  const score = x => {
+    const n = copySuffix(x && x.name);
+    return (x.favorite ? 1e6 : 0)
+      + (n ? -3000 - n : 0)
+      + (x.useCount || 0) * 10
+      + (/\.(lnk|url)$/i.test(x.path || '') ? 0 : 100)
+      + (hasImg(x) ? 60 : 0)
+      + (x.createdAt ? -x.createdAt / 1e9 : 0);
+  };
   return score(a) >= score(b) ? a : b;
 }
 
@@ -138,4 +164,4 @@ function shortcutsToResolve(items) {
     .map(it => it.path);
 }
 
-module.exports = { findDuplicates, collectItems, shortcutsToResolve, identityOf, better, canonPath, normPath, normArgs };
+module.exports = { findDuplicates, collectItems, shortcutsToResolve, identityOf, better, copySuffix, canonPath, normPath, normArgs };
