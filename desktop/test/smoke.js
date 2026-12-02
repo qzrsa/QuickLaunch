@@ -4210,7 +4210,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       // ② 接管桌面：开关默认关、只认桌面同步；开启后新图标进收纳而不是留在桌面
       ok(store.defaultConfig().settings.desktopStashNew === false,
         '★ 「新图标直接收进收纳」默认关（文件从桌面消失必须用户主动要）');
-      ok(/if \(cfg\.settings\.desktopStashNew\) \{[\s\S]{0,400}stashInto\(cfg, \{ desktop: dir, dir: sdir/.test(mainSrcC),
+      ok(/if \(cfg\.settings\.desktopStashNew && movable\.length\) \{[\s\S]{0,400}stashInto\(cfg, \{ desktop: userDesk, dir: sdir/.test(mainSrcC),
         '★ 桌面同步 tick 里：开了这个开关就走 stashInto（搬进收纳 + 收进分组）');
       const watchAt = mainSrcC.indexOf('async function desktopWatchTick');
       const watchSrc = mainSrcC.slice(watchAt, watchAt + 2000);
@@ -4245,6 +4245,113 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '快照更多按钮与「整理/收纳」标签有样式');
       ok(/const kind = f\.startsWith\('stash-'\) \? 'stash' : \(f\.startsWith\('dedup-'\) \? 'dedup' : 'classify'\)/.test(mainSrcC),
         '★ 列表带回 kind，界面上能区分「整理」「收纳」「去重」快照');
+    }
+
+    // —— v2.0.23：同步收纳文件夹 + 公共桌面（%PUBLIC%\Desktop）——
+    {
+      const stashsync = require('../src/lib/stashsync');
+      const importerX = require('../src/lib/importer');
+      const preloadX = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+      const htmlX = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+      const appSrcX = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+
+      // ① 差集口径必须与导入侧逐字一致 —— 否则「说缺 12 个 → 勾了 → 全被当重复跳过 → 已添加 0 项」
+      ok(stashsync.keyOf('app', 'C:\\A\\X.exe') === importerX.keyOf({ type: 'app', path: 'C:/a/x.EXE' }),
+        '★★ 差集口径与 importer.keyOf 逐字一致（大小写/斜杠方向不同也算同一个）');
+
+      // ② `.lnk` / `.url` 要先折算成真实身份再比，否则同一样东西会被当成"缺的"再导一遍
+      const lnk = 'C:\\stash\\Flix.lnk';
+      const urlf = 'C:\\stash\\Game.url';
+      const dirA = 'C:\\stash\\某项目';
+      const exe = 'C:\\stash\\tool.exe';
+      const groupsA = [
+        { id: 'a', items: [{ type: 'app', path: 'C:/stash/TOOL.exe' }] },        // 已有（写法不同）
+        { id: 'b', items: [{ type: 'app', path: 'D:\\Apps\\flix.exe' }] },       // .lnk 的目标
+        { id: 'c', items: [{ type: 'url', path: 'steam://rungameid/1' }] },      // .url 的目标
+      ];
+      const rA = stashsync.findMissing([exe, lnk, urlf, dirA], groupsA, {
+        resolveLnk: s => (s === lnk ? { target: 'D:\\Apps\\flix.exe', args: '' } : null),
+        readUrl: f => (f === urlf ? 'steam://rungameid/1' : ''),
+        isDir: f => f === dirA,
+      });
+      ok(rA.total === 4 && rA.inApp === 3 && rA.missing.length === 1 && rA.missing[0].src === dirA,
+        `★★ 4 项里只有真缺的那 1 项被列出（.lnk/.url 按解析后的目标认，实得 ${rA.inApp}/${rA.total}）`);
+      ok(rA.missing[0].type === 'folder', '目录按 folder 类型算（别导成"程序"）');
+
+      // ③ 解析不到时的退路要跟 importer 一样：按快捷方式本身算 app
+      const rB = stashsync.findMissing(['C:\\stash\\坏.lnk'], [], { resolveLnk: () => null });
+      ok(rB.missing.length === 1 && rB.missing[0].path === 'C:\\stash\\坏.lnk' && rB.missing[0].type === 'app',
+        '★ .lnk 解析不到目标时按快捷方式本身算（与 importer 的退路一致）');
+      const rC = stashsync.findMissing(['C:\\stash\\空.url'], [], { readUrl: () => '' });
+      ok(rC.missing[0].type === 'app' && rC.missing[0].path === 'C:\\stash\\空.url',
+        '★ 读不到 URL= 的 .url 也算 app（绝不凭空造网址）');
+
+      // ★★ 真机探针抓到的 bug：以前非目录一律算 `app`，而导入侧 `.txt` 存的是 `file`
+      //    → 那两个 .txt 永远"缺"，补进去下一轮扫描还是"缺"，怎么点都补不完。
+      const shTxt = stashsync.shapeOf('C:\\stash\\报告.txt', {});
+      ok(shTxt.type === importerX.classifyBasic('C:\\stash\\报告.txt').type,
+        `★★ 普通文件的类型与导入侧同源（.txt → ${shTxt.type}，不是硬写的 app）`);
+      ok(stashsync.shapeOf('C:\\stash\\x.ps1', {}).type === 'script', '.ps1 算 script（与导入侧一致）');
+      ok(stashsync.shapeOf('C:\\stash\\a.bat', {}).type === 'script', '.bat 算 script（与导入侧一致）');
+      // `.url` 的地址要过 normalizeUrl（导入侧存的就是规整后的形态）
+      const shUrl = stashsync.shapeOf('C:\\stash\\a.url', { readUrl: () => 'example.com' });
+      ok(shUrl.type === 'url' && shUrl.path === 'http://example.com',
+        '★ .url 的地址走 normalizeUrl（跟导入侧存的一致，否则永远认不出是同一个网址）');
+
+      // ④ 桌面是两个目录合并显示的：只盯 app.getPath('desktop') 会漏掉公共桌面
+      ok(/function sharedDesktopDir\(\)[\s\S]{0,600}process\.env\.PUBLIC/.test(mainSrcC),
+        '★★ 认出公共桌面 %PUBLIC%\\Desktop（用户往桌面放的东西可能落在这儿）');
+      const wdAt = mainSrcC.indexOf('function desktopWatchDirs');
+      const wdSrc = wdAt >= 0 ? mainSrcC.slice(wdAt, wdAt + 500) : '';
+      ok(wdSrc.includes('sharedDesktopDir()') && wdSrc.indexOf("app.getPath('desktop')") >= 0,
+        '★★ 桌面监控同时盯用户桌面与公共桌面（前者由 app.getPath 拿、后者单独算）');
+      ok(/deskWatchBase = new Map\(dirs\.map/.test(mainSrcC) && /deskWatchBase\.set\(dir, cur\)/.test(mainSrcC),
+        '★ 基线按目录各存一份（Map<dir, Set<name>>），逐目录 diff 才不会张冠李戴');
+      ok(/const movable = pass\.filter\(x => x\.dir === userDesk\)/.test(mainSrcC)
+        && /const readonly = pass\.filter\(x => x\.dir !== userDesk\)/.test(mainSrcC),
+        '★★ 公共桌面的项只导入、不搬（Users 组对那个目录不可写）');
+
+      // ⑤ 收纳 / 还原只能动用户桌面
+      const runAtX = mainSrcC.indexOf("ipcMain.handle('ql:stash:run'");
+      const runSrcX = runAtX >= 0 ? mainSrcC.slice(runAtX, runAtX + 600) : '';
+      ok(runSrcX.includes('userDesktopDir()') && runSrcX.indexOf('desktopDirOf()') < 0,
+        '★★ 收纳只搬用户桌面（公共桌面搬不动，硬搬一路 Access Denied）');
+      const backAtX = mainSrcC.indexOf("ipcMain.handle('ql:stash:restore'");
+      const backSrcX = backAtX >= 0 ? mainSrcC.slice(backAtX, backAtX + 400) : '';
+      ok(backSrcX.indexOf('desktopDirOf()') < 0, '★ 还原同样只往用户桌面搬');
+      ok(/sharedCount: sp\.names\.length/.test(mainSrcC),
+        '「桌面还剩几项」里带上公共桌面搬不动的项数（否则用户以为漏搬了）');
+
+      // ⑥ 同步是「补索引」，不是搬文件：只读磁盘 + 只加启动项
+      ok(/ipcMain\.handle\('ql:stash:sync-scan'/.test(mainSrcC) && /ipcMain\.handle\('ql:stash:sync-apply'/.test(mainSrcC),
+        '主进程提供 同步扫描 / 同步导入 两个口');
+      const scanAtX = mainSrcC.indexOf("ipcMain.handle('ql:stash:sync-scan'");
+      const scanSrcX = scanAtX >= 0 ? mainSrcC.slice(scanAtX, scanAtX + 900) : '';
+      ok(scanSrcX.includes('stash.listEntries(dir, fs)') && scanSrcX.includes('stashsync.findMissing'),
+        '扫描拿收纳目录的实际条目去算差集（不另算一份目录）');
+      ok(/path\.dirname\(path\.resolve\(s\)\)\.toLowerCase\(\) === base/.test(mainSrcC),
+        '★ sync-apply 只认收纳目录里的条目（渲染层传来的路径不当信任凭据）');
+      ok(/writeConfigBackup\(cfg, 'stashsync'\)/.test(mainSrcC),
+        '同步前整份备份（快照里能看到，可撤回）');
+      ok(/importer\.resolveShortcuts\(lnks\)/.test(mainSrcC),
+        '★ .lnk 复用 importer 的分块解析（别在扫描里另写一份，32767 上限栽过一次）');
+
+      // ⑦ 桥与界面
+      ok(preloadX.includes("ipcRenderer.invoke('ql:stash:sync-scan')")
+        && preloadX.includes("ipcRenderer.invoke('ql:stash:sync-apply'"),
+        'preload 暴露 stashSyncScan / stashSyncApply');
+      ok(htmlX.includes('id="btnStashSync"') && htmlX.includes('id="syncOverlay"')
+        && htmlX.includes('id="syncList"') && htmlX.includes('id="btnSyncGo"'),
+        '设置里一行「同步收纳文件夹…」+ 逐项勾选的独立弹窗');
+      const ovAt = s => htmlX.indexOf(`id="${s}"`);
+      ok(ovAt('syncOverlay') > ovAt('setOverlay'),
+        '★ #syncOverlay 在 DOM 里排在 #setOverlay 之后（同层级靠 DOM 顺序压在上面，才不用藏设置面板）');
+      ok(ovAt('syncOverlay') > ovAt('confirmOverlay'),
+        '★ 更要排在 #confirmOverlay 之后 —— 但确认框靠 z-index:70 压住它，这里只是说明层级谁也别再往前挪');
+      ok(/\$\('#btnStashSync'\)\.addEventListener\('click', openStashSync\)/.test(appSrcX),
+        '按钮接上去了');
+      ok(/function doStashSync[\s\S]{0,600}API\.stashSyncApply\(srcs\)/.test(appSrcX),
+        '★ 导入走主进程（不搬文件、只加启动项）');
     }
 
     // —— v2.0.17：启动项去重 + .lnk 批量解析分块 ——

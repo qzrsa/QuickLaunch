@@ -409,7 +409,7 @@
               <input type="checkbox" id="sSmartClassify"><span class="track"></span>
             </label>
             <label class="trow">
-              <span class="trow-txt"><span class="trow-t">桌面新增图标自动同步</span><span class="trow-d">往桌面放新图标 / 快捷方式时自动收进启动项（只加新、不删，约 2~3 秒内生效）</span></span>
+              <span class="trow-txt"><span class="trow-t">桌面新增图标自动同步</span><span class="trow-d">往桌面放新图标 / 快捷方式时自动收进启动项（只加新、不删，约 2~3 秒内生效）。★ 用户桌面与公共桌面（%PUBLIC%\Desktop）都盯着</span></span>
               <input type="checkbox" id="sDesktopWatch"><span class="track"></span>
             </label>
             <label class="trow">
@@ -417,7 +417,7 @@
               <input type="checkbox" id="sDesktopWatchAll"><span class="track"></span>
             </label>
             <label class="trow">
-              <span class="trow-txt"><span class="trow-t">新图标直接收进收纳</span><span class="trow-d">桌面上一出现图标就自动搬进「桌面收纳」文件夹并加进启动项——桌面从此一直是空的。★ 关着的时候只同步、不动文件</span></span>
+              <span class="trow-txt"><span class="trow-t">新图标直接收进收纳</span><span class="trow-d">桌面上一出现图标就自动搬进「桌面收纳」文件夹并加进启动项——桌面从此一直是空的。★ 只对用户桌面生效；公共桌面是系统只读目录，只能同步成启动项、搬不动</span></span>
               <input type="checkbox" id="sDesktopStashNew"><span class="track"></span>
             </label>
             <div class="act-row">
@@ -440,6 +440,13 @@
                 <div class="act-d" id="stashDirTxt">默认在用户目录下的「桌面收纳」里，点右边可以换位置</div>
               </div>
               <button class="btn sm" id="btnStashPick">选择…</button>
+            </div>
+            <div class="act-row">
+              <div class="act-txt">
+                <div class="act-t">同步收纳文件夹</div>
+                <div class="act-d">收纳目录里有、启动器里还没有的条目（手动丢进去的、更早版本搬的）列出来，勾选后补成启动项。★ 只补索引，不动文件夹里的任何东西</div>
+              </div>
+              <button class="btn sm" id="btnStashSync">同步…</button>
             </div>
             <div class="act-row">
               <div class="act-txt">
@@ -687,8 +694,35 @@
   </div>
 </div>
 
-<div class="toasts" id="toasts"></div>
+<div class="overlay" id="syncOverlay" hidden>
+  <div class="modal wide">
+    <div class="modal-head">
+      <div class="mh-ic">🗂️</div>
+      <div>
+        <h2>同步收纳文件夹</h2>
+        <p id="syncSub">正在比对…</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="x-btn" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="prune-bar">
+        <button class="btn sm" id="btnSyncAll">全选</button>
+        <button class="btn sm" id="btnSyncNone">全不选</button>
+        <span class="muted-note">只补启动项，文件夹里的东西一个都不动</span>
+      </div>
+      <div class="scan-list" id="syncList"></div>
+    </div>
+    <div class="modal-foot">
+      <span id="syncCount" class="muted-note">已选 0 项</span>
+      <div class="spacer"></div>
+      <button class="btn sm" data-close>取消</button>
+      <button class="btn sm primary" id="btnSyncGo">加入「桌面收纳」</button>
+    </div>
+  </div>
+</div>
 
+<div class="toasts" id="toasts"></div>
 <!-- ===================== 拖入导入提示 ===================== -->
 <div class="drop-veil" id="dropVeil" hidden>
   <div class="drop-card">

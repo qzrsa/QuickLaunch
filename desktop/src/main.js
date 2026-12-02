@@ -19,6 +19,7 @@ const classify = require('./lib/classify');
 const dedup = require('./lib/dedup');
 const desktopwatch = require('./lib/desktopwatch');
 const stash = require('./lib/stash');
+const stashsync = require('./lib/stashsync');
 const updater = require('./lib/updater');
 const { imageFileToDataUrl, fileDefaultIconToDataUrl, urlIconFileToDataUrl, isImageIcon, bufferToIconDataUrl } = require('./lib/icon');
 const urlsc = require('./lib/urlshortcut');
@@ -192,8 +193,15 @@ if (STASH_PROBE) {
     fs.writeFileSync(path.join(desk, '我的报告.txt'), 'hello', 'utf8');
     fs.writeFileSync(path.join(desk, '示例网址.url'), '[InternetShortcut]\r\nURL=https://example.com/\r\n', 'utf8');
     fs.writeFileSync(path.join(desk, 'desktop.ini'), '', 'utf8');
+    // 收纳目录里先放一个"启动器不知道"的条目 —— 用来验证「同步收纳文件夹」真的能认出来
+    // （就像用户手动往文件夹里丢东西，或者更早版本搬进去的那些）
+    const sdir = path.join(base, 'stash');
+    fs.mkdirSync(sdir, { recursive: true });
+    fs.writeFileSync(path.join(sdir, '游离的旧文件.txt'), 'orphan', 'utf8');
     process.env.QL_DESKTOP_DIR = desk;
-    process.env.QL_STASH_DIR = path.join(base, 'stash');
+    process.env.QL_STASH_DIR = sdir;
+    // 一次性配置目录（见 setupDataDir 里的说明）—— 探针改的是它，不是开发/生产配置
+    fs.mkdirSync(path.join(base, 'userData'), { recursive: true });
   } catch (e) {
     console.warn('[stash-probe] 造测试桌面失败：', e.message);
   }
@@ -353,7 +361,10 @@ function setupDataDir() {
 
   dataLocation = datadir.resolveDataDir({
     isPackaged: app.isPackaged,
-    devDataDir: path.join(ROOT, '.tmpdata', 'userData'),
+    // ★★ --stash-probe 要跑一次真实的「收纳 → 还原」，而还原会按 `settings.stashIds`
+    //   把**所有**那次收纳收进来的启动项全撤掉。拿开发配置（.tmpdata/userData）去跑，
+    //   就等于把用户真实的「桌面收纳」分组清空 —— 探针必须自带一份一次性配置。
+    devDataDir: path.join(ROOT, '.tmpdata', STASH_PROBE ? 'stash-probe/userData' : 'userData'),
     legacyDir: legacy,
     programDir: programDir(),
   });
@@ -1220,6 +1231,42 @@ function desktopDirOf() {
   return app.getPath('desktop');
 }
 
+/**
+ * 用户桌面（可写）。收纳搬文件只能动这个 —— 公共桌面 Users 组不可写。
+ * ★ dev 下 QL_DESKTOP_DIR 覆盖的目录也算"用户桌面"（探针要能搬）。
+ */
+function userDesktopDir() {
+  return desktopDirOf();
+}
+
+/**
+ * 公共桌面 `%PUBLIC%\Desktop`。
+ *
+ * ★★ 为什么必须单独算（v2.0.23 修的真事故）：
+ *   Windows 的桌面是**两个目录合并显示**的 —— 用户桌面 + 公共桌面。
+ *   用户往桌面拖了个快捷方式（实测 `C:\Users\Public\Desktop\PiuLink.lnk`），
+ *   资源管理器里看得见、`C:\Users\<user>\Desktop` 里却没有，
+ *   而 `app.getPath('desktop')` 只返回用户桌面 → 监控和收纳全都瞎了。
+ *
+ * ★ 这个目录默认只读（Users: Read & Execute），所以**能导入启动项、不能搬文件**。
+ */
+function sharedDesktopDir() {
+  const pub = process.env.PUBLIC;
+  if (!pub) return '';
+  const d = path.join(pub, 'Desktop');
+  try { return fs.existsSync(d) ? d : ''; } catch { return ''; }
+}
+
+/** 桌面要监控的所有目录（用户桌面 + 公共桌面，去重、只留存在的）。 */
+function desktopWatchDirs() {
+  const out = [];
+  const add = d => { if (d && !out.includes(d)) out.push(d); };
+  try { add(app.getPath('desktop')); } catch { /* 拿不到就算了 */ }
+  add(sharedDesktopDir());
+  if (!app.isPackaged && process.env.QL_DESKTOP_DIR) { out.length = 0; add(process.env.QL_DESKTOP_DIR); }
+  return out;
+}
+
 /** 收纳进度（渲染层画进度条用）。窗口没了就什么都不做。 */
 function stashProgress(p) {
   try { win?.webContents.send('ql:stash-progress', p); } catch { /* 窗口没了就算了 */ }
@@ -1263,18 +1310,21 @@ async function stashInto(cfg, { desktop, dir, names, emit }) {
 
 /* ---------------------------------------------------- 桌面新增图标自动同步
  * 低频轮询（2.5s）读桌面目录、跟上次快照 diff，发现新增 → 过滤 → 走 finalizeImport 落库。
- * 只加新、不删（删除走「清理无效项」）；程序运行时才监控；首次开启把当前桌面记为基线（不导既有文件）。 */
+ * 只加新、不删（删除走「清理无效项」）；程序运行时才监控；首次开启把当前桌面记为基线（不导既有文件）。
+ * ★★ v2.0.23：**两个目录都要看** —— 用户桌面 + 公共桌面（`%PUBLIC%\Desktop`）。
+ *   Windows 把这两个目录合并显示成"桌面"，但 `app.getPath('desktop')` 只给用户桌面；
+ *   用户往桌面放东西时，安装程序 / 某些软件写的是公共桌面，旧代码完全看不见。 */
 
 let deskWatchTimer = null;
-let deskWatchBase = null;      // 上次桌面文件名快照（Set<name>）
+let deskWatchBase = null;      // Map<dir, Set<name>> —— 每个监控目录一份基线
 
 function startDesktopWatch() {
   stopDesktopWatch();
-  let dir;
-  try { dir = app.getPath('desktop'); } catch { return; }
-  deskWatchBase = desktopwatch.snapshot(dir, fs);
-  deskWatchTimer = setInterval(() => desktopWatchTick(dir), 2500);
-  console.log('[desk] 桌面同步开启 dir=' + dir + ' 基线 ' + deskWatchBase.size + ' 项');
+  const dirs = desktopWatchDirs();
+  if (!dirs.length) return;
+  deskWatchBase = new Map(dirs.map(d => [d, desktopwatch.snapshot(d, fs)]));
+  deskWatchTimer = setInterval(desktopWatchTick, 2500);
+  console.log('[desk] 桌面同步开启 ' + dirs.map(d => d + '(' + (deskWatchBase.get(d).size) + ')').join(' + '));
 }
 
 function stopDesktopWatch() {
@@ -1282,28 +1332,37 @@ function stopDesktopWatch() {
   deskWatchBase = null;
 }
 
-async function desktopWatchTick(dir) {
+async function desktopWatchTick() {
   if (!deskWatchBase) return;
-  const cur = desktopwatch.snapshot(dir, fs);
-  const added = desktopwatch.diffNew(deskWatchBase, cur);
-  deskWatchBase = cur;   // 无论成败都更新基线，避免同一个文件反复试
-  if (!added.length) return;
+
+  // 逐目录 diff：公共桌面的条目也要带上它自己的目录，才知道待会儿能不能搬
+  const found = [];   // {dir, name}
+  for (const [dir, base] of deskWatchBase) {
+    const cur = desktopwatch.snapshot(dir, fs);
+    for (const name of desktopwatch.diffNew(base, cur)) found.push({ dir, name });
+    deskWatchBase.set(dir, cur);   // 无论成败都更新基线，避免同一个文件反复试
+  }
+  if (!found.length) return;
 
   const cfg = store.load();
   const all = !!cfg.settings.desktopWatchAll;
-  const paths = added
-    .filter(name => desktopwatch.shouldSync(name, { all }))
-    .map(name => path.join(dir, name));
-  if (!paths.length) return;
+  const pass = found.filter(x => desktopwatch.shouldSync(x.name, { all }));
+  if (!pass.length) return;
 
-  console.log('[desk] 发现新增 ' + paths.length + ' 项：' + added.join('、'));
+  console.log('[desk] 发现新增 ' + pass.length + ' 项：' + pass.map(x => x.name).join('、'));
+
+  // 能不能搬，取决于是哪个目录：公共桌面 Users 组不可写，只能导入启动项
+  const userDesk = userDesktopDir();
+  const movable = pass.filter(x => x.dir === userDesk);
+  const readonly = pass.filter(x => x.dir !== userDesk);
 
   // ① 接管桌面：新图标直接搬进收纳目录并收进「桌面收纳」分组（默认关）
-  if (cfg.settings.desktopStashNew) {
+  //    ★ 只对用户桌面生效；公共桌面的图标搬不动，走下面的 ② 导入。
+  if (cfg.settings.desktopStashNew && movable.length) {
     const sdir = stashDirOf(cfg);
     try {
-      const names = paths.map(p => path.basename(p));
-      const r = await stashInto(cfg, { desktop: dir, dir: sdir, names, emit: null });
+      const names = movable.map(x => x.name);
+      const r = await stashInto(cfg, { desktop: userDesk, dir: sdir, names, emit: null });
       if (r.moved) {
         console.log('[desk] 已收进收纳 ' + r.moved + ' 项 → ' + sdir
           + (r.failed.length ? '，' + r.failed.length + ' 项没搬动' : ''));
@@ -1312,16 +1371,20 @@ async function desktopWatchTick(dir) {
       console.warn('[desk] 收进收纳失败：', e.message);
     }
     try { win?.webContents.send('ql:config-changed'); } catch { /* noop */ }
-    return;
   }
 
+  // ② 导入启动项：接管关闭时是全部；接管打开时只剩「搬不走的」那些（公共桌面）
+  const rest = cfg.settings.desktopStashNew ? readonly : pass;
+  if (!rest.length) return;
   try {
+    const paths = rest.map(x => path.join(x.dir, x.name));
     const existing = cfg.groups.flatMap(g => g.items || []);
     const r = await importer.buildItems({ paths, existing });
     if (r.items.length) {
       await finalizeImport(cfg, r, { groupId: null });
       console.log('[desk] 已导入 ' + r.items.length + ' 项'
-        + (r.skipped.length ? '，跳过重复 ' + r.skipped.length : ''));
+        + (r.skipped.length ? '，跳过重复 ' + r.skipped.length : '')
+        + (readonly.length ? '（含公共桌面 ' + readonly.length + ' 项，无法搬走只导入）' : ''));
     }
     try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
   } catch (e) {
@@ -1572,13 +1635,19 @@ function registerIpc() {
     try {
       const cfg = store.load();
       const dir = stashDirOf(cfg);
-      const desktop = desktopDirOf();
+      const desktop = userDesktopDir();
       const p = stash.plan(desktop, fs);
+      // ★ 公共桌面（%PUBLIC%\Desktop）里的图标也会显示在桌面上，但那个目录 **Users 组不可写**
+      //   （实测创建文件即 Access Denied），所以搬不走 —— 只能数出来告诉用户，别让他以为漏搬了。
+      const shared = sharedDesktopDir();
+      const sp = shared ? stash.plan(shared, fs) : { names: [] };
       return {
-        ok: true, dir, desktop,
+        ok: true, dir, desktop, shared,
         count: p.names.length,
         names: p.names.slice(0, 60),
         more: Math.max(0, p.names.length - 60),
+        sharedCount: sp.names.length,
+        sharedNames: sp.names.slice(0, 20),
         inStash: stash.listEntries(dir, fs).length,
       };
     } catch (e) {
@@ -1603,7 +1672,9 @@ function registerIpc() {
     try {
       const cfg = store.load();
       const dir = stashDirOf(cfg);
-      const desktop = desktopDirOf();
+      // ★ 搬文件只能动**用户桌面**：`%PUBLIC%\Desktop` 是 Users 只读，
+      //   stash.moveEntries 那里会一路报 Access Denied（见 sharedDesktopDir 的注释）。
+      const desktop = userDesktopDir();
       const p = stash.plan(desktop, fs);
       if (!p.names.length) return { ok: true, moved: 0, added: 0, dir, msg: '桌面已经是干净的了' };
 
@@ -1635,7 +1706,8 @@ function registerIpc() {
     try {
       const cfg = store.load();
       const dir = stashDirOf(cfg);
-      const desktop = desktopDirOf();
+      // 还原同样只往用户桌面搬（公共桌面不可写）
+      const desktop = userDesktopDir();
       const names = stash.listEntries(dir, fs);
       stashProgress({ phase: 'restore', done: 0, total: names.length });
       const r = stash.moveEntries(dir, desktop, names, {
@@ -1670,6 +1742,75 @@ function registerIpc() {
       try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
       return { ok: true, moved: r.moved.length, removed, failed: r.failed };
     } catch (e) {
+      return { ok: false, msg: e.message };
+    }
+  });
+
+
+  /* ---------------- 同步收纳文件夹（v2.0.23） ----------------
+   * 收纳目录里可能躺着启动器**不知道**的条目：用户手动往里丢的、或者更早版本搬进去的。
+   * 它们只在磁盘上、不在任何分组里，从启动器里根本看不见 —— 这里把差集算出来让用户补齐。
+   * ★ 只读磁盘、只加启动项，绝不搬/删/改任何文件（"同步"是补索引，不是搬东西）。
+   * ★ 比对口径在 lib/stashsync.js，直接照抄 importer 的 keyOf，否则会出现
+   *   "说缺 12 个 → 勾了 → 导入却全被当重复跳过 → 已添加 0 项"这种鬼故事。
+   */
+  ipcMain.handle('ql:stash:sync-scan', async () => {
+    try {
+      const cfg = store.load();
+      const dir = stashDirOf(cfg);
+      const names = stash.listEntries(dir, fs);
+      const fulls = names.map(n => path.join(dir, n));
+
+      // `.lnk` 批量解析：复用 importer 那套（40 条分块 + 3 路并行），别在这儿另写一份
+      const lnks = fulls.filter(f => /\.lnk$/i.test(f));
+      let map = new Map();
+      if (lnks.length) { try { map = await importer.resolveShortcuts(lnks); } catch { /* 全解析不到就都按快捷方式本身算 */ } }
+
+      const r = stashsync.findMissing(fulls, cfg.groups, {
+        resolveLnk: src => map.get(src) || null,
+        readUrl: f => { const s = urlsc.readUrlShortcut(f, { fs }); return s ? s.url : ''; },
+        isDir: f => { try { return fs.statSync(f).isDirectory(); } catch { return false; } },
+      });
+
+      const CAP = 500;   // 界面上一屏列不了那么多，超出的报个数字
+      return {
+        ok: true, dir,
+        total: r.total, inApp: r.inApp, count: r.missing.length,
+        missing: r.missing.slice(0, CAP),
+        more: Math.max(0, r.missing.length - CAP),
+      };
+    } catch (e) {
+      return { ok: false, msg: e.message };
+    }
+  });
+
+  ipcMain.handle('ql:stash:sync-apply', async (_e, srcs) => {
+    try {
+      const cfg = store.load();
+      const dir = stashDirOf(cfg);
+      const want = (Array.isArray(srcs) ? srcs : []).filter(s => typeof s === 'string' && s);
+      if (!want.length) return { ok: false, msg: '没有选中任何项' };
+
+      // 只认收纳目录里的东西：渲染层传上来的路径不当信任凭据
+      const base = path.resolve(dir).toLowerCase();
+      const inside = want.filter(s => {
+        try { return path.dirname(path.resolve(s)).toLowerCase() === base; } catch { return false; }
+      });
+      if (!inside.length) return { ok: false, msg: '选中的项都不在收纳目录里' };
+
+      let backup = '';
+      try { backup = writeConfigBackup(cfg, 'stashsync'); }
+      catch (e) { return { ok: false, msg: '备份没写成，已放弃这次同步：' + e.message }; }
+
+      stashProgress({ phase: 'icons', done: 0, total: inside.length });
+      const added = await importStashed(cfg, inside, stashProgress);
+      stashProgress({ phase: 'done', done: added, total: added });
+
+      buildTray();
+      try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+      return { ok: true, added, selected: inside.length, backup, dir };
+    } catch (e) {
+      stashProgress({ phase: 'done', done: 0, total: 0 });
       return { ok: false, msg: e.message };
     }
   });

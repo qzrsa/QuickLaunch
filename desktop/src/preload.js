@@ -66,6 +66,9 @@ contextBridge.exposeInMainWorld('ql', {
   stashPick: () => ipcRenderer.invoke('ql:stash:pick'),
   stashRun: () => ipcRenderer.invoke('ql:stash:run'),
   stashRestore: () => ipcRenderer.invoke('ql:stash:restore'),
+  // 同步收纳文件夹：收纳目录里有、启动器里没有的条目（补索引，不动文件）
+  stashSyncScan: () => ipcRenderer.invoke('ql:stash:sync-scan'),
+  stashSyncApply: srcs => ipcRenderer.invoke('ql:stash:sync-apply', srcs),
 
   /* dev 自检：由渲染层在"准确的时刻"触发截图（主进程定时器会被节流/漂移，不可靠） */
   probeShot: name => ipcRenderer.invoke('ql:probe-shot', name),

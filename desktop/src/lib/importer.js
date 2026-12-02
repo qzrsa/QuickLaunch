@@ -228,7 +228,15 @@ function resolveChunk(list) {
 
 /* ------------------------------------------------ 汇总 */
 
-const keyOf = it => `${it.type}|${String(it.path || '').toLowerCase()}`;
+/**
+ * 一个待导入项的身份：`类型|小写路径`。
+ * ★ v2.0.23：斜杠方向也归一（`C:/a/x.exe` 与 `C:\a\x.exe` 是同一个文件）——
+ *   以前只 `toLowerCase()`，两条只有分隔符不同的路径会被判成"两个东西"，
+ *   于是同一个程序被导进来两次。口径必须和 `lib/stashsync.js` 的 `keyOf` 逐字一致：
+ *   那边算"缺哪些"、这边算"哪些是重复"，两边口径一飘就会出现
+ *   「说缺 12 个 → 勾了 → 全被当重复跳过 → 已添加 0 项」。
+ */
+const keyOf = it => `${it.type}|${String(it.path || '').replace(/\//g, '\\').toLowerCase().trim()}`;
 
 /**
  * @param {object} opt
