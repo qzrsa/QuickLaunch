@@ -1370,6 +1370,47 @@ function stashTargets() {
 }
 
 /**
+ * 把「已经在启动器里、但不在收纳组」的项按身份认回来，挪进「桌面收纳」并补记 `stashIds`。
+ *
+ * ★★ 为什么需要它（v2.0.26）：用户先点过「补全未识别的项」，桌面那条**已经在某个分组里**了
+ *   （比如 PiuLink 被归到「软件」）。之后点「收纳…」，文件确实搬走了，但 `importStashed`
+ *   会把这条当**重复**跳过 —— 结果是桌面空了、启动器里也有它，可它**不在「桌面收纳」组**，
+ *   用户去收纳组里找就找不到，观感上就是"没被收纳"。
+ * ★ 身份用 `importer.keyOf`（`type|小写归一路径`，不带参数），与导入/补全侧逐字一致：
+ *   先 `buildItems` 把搬走的文件解析成同一形状，再拿它的 key 去比对现有项。
+ * ★ 已在收纳组的只补记 id（不重复搬）；`stashIds` 已有的不重复记。
+ */
+async function rehomeToStash(cfg, fromPaths) {
+  const list = (fromPaths || []).filter(Boolean);
+  if (!list.length) return 0;
+  let built;
+  try { built = await importer.buildItems({ paths: list, existing: [] }); }
+  catch { return 0; }
+  const want = new Set((built.items || []).map(importer.keyOf));
+  if (!want.size) return 0;
+
+  const g = store.ensureGroup(cfg, 'stash', '桌面收纳', '🗂️', 5);
+  if (!Array.isArray(cfg.settings.stashIds)) cfg.settings.stashIds = [];
+  const known = new Set(cfg.settings.stashIds);
+  let n = 0;
+  for (const grp of cfg.groups) {
+    if (!grp.items || !grp.items.length) continue;
+    for (let i = grp.items.length - 1; i >= 0; i--) {
+      const it = grp.items[i];
+      if (!want.has(importer.keyOf(it))) continue;
+      if (grp.id !== 'stash') {
+        grp.items.splice(i, 1);
+        g.items.unshift(it);   // 搬进收纳组后放在最前面，用户一眼看到
+        n++;
+      }
+      if (!known.has(it.id)) { known.add(it.id); cfg.settings.stashIds.push(it.id); }
+    }
+  }
+  if (n) store.save(cfg);
+  return n;
+}
+
+/**
  * 搬一批桌面项进收纳目录，并收进「桌面收纳」分组。
  * @param {{dir:string,name:string}[]} tasks 要搬的项（可跨多个桌面目录）
  */
@@ -1398,7 +1439,11 @@ async function stashTasks(cfg, tasks, emit) {
   }
 
   const added = movedTo.length ? await importStashed(cfg, movedTo, emit) : 0;
-  return { moved: movedTo.length, added, failed, dir: sdir };
+  // 已经存在的老项（被 importStashed 当重复跳过的）→ 挪进「桌面收纳」，见 rehomeToStash 的说明。
+  // ★ 一定用**搬完后的新路径**：原位置此刻已经空了，`.url` 读不到 `URL=`、`.lnk` 也解析不出目标，
+  //   算出来的身份会退化成 `file|<旧路径>`，跟配置里那条永远对不上（踩过：rehomed 恒为 0）。
+  const rehomed = movedTo.length ? await rehomeToStash(cfg, movedTo) : 0;
+  return { moved: movedTo.length, added, rehomed, failed, dir: sdir };
 }
 
 /**
@@ -1874,8 +1919,8 @@ function registerIpc() {
       buildTray();
       try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
       return {
-        ok: true, moved: r.moved, added: r.added, failed: r.failed, dir, backup,
-        stayed: r.failed.length,
+        ok: true, moved: r.moved, added: r.added, rehomed: r.rehomed || 0,
+        failed: r.failed, dir, backup, stayed: r.failed.length,
       };
     } catch (e) {
       stashProgress({ phase: 'done', done: 0, total: 0 });

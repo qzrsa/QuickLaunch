@@ -2901,7 +2901,9 @@ async function runStash() {
   await refresh();
   refreshStashInfo();
   const tail = r.failed && r.failed.length ? `，${r.failed.length} 项没搬动` : '';
-  toast('ok', `已收纳 ${r.moved} 项`, `收进 ${r.dir}，新增 ${r.added} 个启动项${tail}`);
+  // 已经有启动项的（先点过「补全未识别的项」）不会新增，只会从原分组挪进「桌面收纳」
+  const moved = r.rehomed ? `，${r.rehomed} 项已在启动器里、移进了收纳组` : '';
+  toast('ok', `已收纳 ${r.moved} 项`, `收进 ${r.dir}，新增 ${r.added} 个启动项${moved}${tail}`);
 }
 
 async function restoreStash() {
@@ -4076,11 +4078,23 @@ function bind() {
     const before = await API.stashInfo();
     console.log('[stash-probe] 计划 =', before.count, '项（含公共桌面', before.sharedCount, '）：',
       (before.names || []).join('、'));
+    // ★★ v2.0.26：先复现用户的真实处境 —— 公共桌面那条**先**用「补全未识别的项」导进启动器
+    //   （会按智能分类归到别的组），**再**点「收纳…」。这时文件搬走了，但导入侧会把它当重复跳过，
+    //   光靠 importStashed 它永远留在原分组 → 必须由 rehomeToStash 按身份认回来挪进收纳组。
+    const sc0 = await API.stashSyncScan();
+    const pubSrc = (sc0.missing || []).filter(m => m.where === 'shared').map(m => m.src);
+    const pre = pubSrc.length ? await API.stashSyncApply(pubSrc) : { ok: false };
+    console.log('[stash-probe] 前置：先把公共桌面那条补成启动项 =', JSON.stringify({
+      ok: pre.ok, added: pre.added, fromDesk: pre.fromDesk,
+    }));
+
     const run = await API.stashRun();
     console.log('[stash-probe] 收纳 =', JSON.stringify({
-      ok: run.ok, moved: run.moved, added: run.added, dir: run.dir,
-      failed: (run.failed || []).length, stayed: run.stayed, msg: run.msg || '',
+      ok: run.ok, moved: run.moved, added: run.added, rehomed: run.rehomed,
+      dir: run.dir, failed: (run.failed || []).length, stayed: run.stayed, msg: run.msg || '',
     }));
+    console.log('[stash-probe] ★ 已有的那条被挪进收纳组 =', run.rehomed === 1,
+      '（新增', run.added, '项 —— 已被补全导入的那条不会重复新增，只会归位）');
     console.log('[stash-probe] 进度事件 =', prog.join(' '));
     console.log('[stash-probe] 进度覆盖搬运与提图标 =',
       prog.some(x => x.startsWith('move:')) && prog.some(x => x.startsWith('icons:')) && prog.some(x => x.startsWith('done:')));
@@ -4170,6 +4184,7 @@ function bind() {
       + `分组 ${syncBeforeItems}→${itemsAfterSync}、再扫 ${sc2.count})`);
     console.log('[stash-probe] 判定 =',
       run.ok && run.moved === before.count
+        && pre.fromDesk === 1 && run.rehomed === 1
         && mid.count === 0 && mid.sharedCount === 0 && pubInGroup
         && back.ok
         && after.count === before.count + ORPHAN && after.inStash === 0

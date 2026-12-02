@@ -4235,6 +4235,15 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★★ stashTargets 必须同时收用户桌面与公共桌面');
       ok(/function stashTasks\(cfg, tasks, emit\)[\s\S]{0,1200}for \(const \[dir, names\] of byDir\)/.test(mainSrcC),
         'stashTasks 按目录分组搬（两个桌面各调一次 moveEntries）');
+      // ★★ v2.0.26：先点过「补全未识别的项」再点「收纳」，文件搬走了但那条启动项会留在原分组
+      ok(/async function rehomeToStash\(cfg, fromPaths\)/.test(mainSrcC)
+        && /rehomeToStash[\s\S]{0,600}importer\.buildItems\(\{ paths: list, existing: \[\] \}\)/.test(mainSrcC)
+        && /want\.has\(importer\.keyOf\(it\)\)/.test(mainSrcC),
+        '★★ 已经在启动器里的那条（导入侧当重复跳过）要按 importer.keyOf 认回来，挪进「桌面收纳」组');
+      ok(/const rehomed = movedTo\.length \? await rehomeToStash\(cfg, movedTo\)/.test(mainSrcC),
+        '★★ 归位必须用**搬完后的新路径**：原位置已空，.url 读不到 URL=、.lnk 解析不出目标 → 身份永远对不上');
+      ok(/if \(!known\.has\(it\.id\)\) \{ known\.add\(it\.id\); cfg\.settings\.stashIds\.push\(it\.id\)/.test(mainSrcC),
+        '归位时补记 stashIds（否则「还原」撤不掉它，文件回来了启动项还在）');
       ok(/ql:stash:run[\s\S]{0,600}const targets = stashTargets\(\)/.test(mainSrcC),
         '★ 「收纳」按钮也走 stashTargets（否则手动点收纳只清用户桌面，公共桌面那份永远在）');
       ok(/ql:stash:info[\s\S]{0,1200}count: all\.length/.test(mainSrcC)
