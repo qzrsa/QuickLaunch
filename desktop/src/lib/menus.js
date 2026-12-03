@@ -31,8 +31,12 @@ function cardMenuTemplate(item) {
   tpl.push({ label: (item && item.favorite) ? '取消收藏' : '加入收藏', click: () => 'fav' });
   tpl.push({ label: '编辑…', click: () => 'edit' });
   tpl.push({ label: '多选编辑…', click: () => 'multiselect' });
-  tpl.push({ type: 'separator' });
-  tpl.push({ label: '删除', click: () => 'del' });
+  // ★ v2.0.27：桌面收纳组的项不给「删除」—— 文件是收纳搬进来的，删启动项会变孤儿，
+  //   统一走「还原」。groupId 由渲染层 `Object.assign({}, f.i, { groupId: f.g.id })` 带进来。
+  if ((item && item.groupId) !== 'stash') {
+    tpl.push({ type: 'separator' });
+    tpl.push({ label: '删除', click: () => 'del' });
+  }
   return tpl;
 }
 

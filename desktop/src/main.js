@@ -1295,7 +1295,7 @@ function stashProgress(p) {
  *   「还原」顺手删掉 —— 那不是它的文件。
  */
 async function importStashed(cfg, paths, emit, { recordIds = true } = {}) {
-  store.ensureGroup(cfg, 'stash', '桌面收纳', '🗂️', 5);
+  store.ensureGroup(cfg, 'stash', '桌面收纳', '🗃️', 5);
   let added = 0;
   try {
     const built = await importer.buildItems({ paths, existing: cfg.groups.flatMap(g => g.items || []) });
@@ -1389,7 +1389,7 @@ async function rehomeToStash(cfg, fromPaths) {
   const want = new Set((built.items || []).map(importer.keyOf));
   if (!want.size) return 0;
 
-  const g = store.ensureGroup(cfg, 'stash', '桌面收纳', '🗂️', 5);
+  const g = store.ensureGroup(cfg, 'stash', '桌面收纳', '🗃️', 5);
   if (!Array.isArray(cfg.settings.stashIds)) cfg.settings.stashIds = [];
   const known = new Set(cfg.settings.stashIds);
   let n = 0;

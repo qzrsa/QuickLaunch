@@ -404,6 +404,15 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
   ct = menus.cardMenuTemplate({ type: 'app', path: 'C:\\__nope__\\x.exe', _exists: false });
   ok(labels(ct).some(l => l.includes('路径可能不存在')), '缺失路径给出提示文案');
 
+  // —— 卡片：桌面收纳组的项不给「删除」（v2.0.27，文件是收纳搬进来的，删了会变孤儿）——
+  ct = menus.cardMenuTemplate({ type: 'app', path: 'C:\\stash\\x.lnk', groupId: 'stash' });
+  acts = ct.filter(i => typeof i.click === 'function').map(i => i.click());
+  ok(acts.includes('launch') && acts.includes('edit') && !acts.includes('del'),
+    '★★ 桌面收纳组的卡片菜单没有「删除」，其余动作照常');
+  ct = menus.cardMenuTemplate({ type: 'app', path: 'C:\\a.lnk', groupId: 'apps' });
+  acts = ct.filter(i => typeof i.click === 'function').map(i => i.click());
+  ok(acts.includes('del'), '普通分组的卡片菜单仍有「删除」');
+
   // —— 分组 ——
   const gt = menus.groupMenuTemplate({ name: '常用', icon: '🚀', count: 3, color: '#7c5cff' });
   const gacts = gt.filter(i => typeof i.click === 'function').map(i => i.click());
@@ -3020,9 +3029,9 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
   ok(/function paintStatusLine\(\)/.test(appSrc), '有 paintStatusLine()');
   ok(/const alert = updAlert\(u\)[\s\S]{0,300}可更新/.test(appSrc),
     '状态行在有新版本时会补上「可更新」（更新不自动下载，没有常驻提示就等于没这功能）');
-  ok(/updAlert\(state\.update\)\)\s*openSettingsToUpdate\(\)/.test(appSrc)
-    && /function openSettingsToUpdate\(\)/.test(appSrc),
-    '★ 状态行检测到新版本时点它进「设置 → 软件更新」，否则看「关于」（v2.0.5）');
+  ok(/updAlert\(u\)[\s\S]{0,300}openSettingsToUpdate\(\)[\s\S]{0,120}openSettingsToUpdate/.test(appSrc)
+    || /#conn'\)\.addEventListener\('click'[\s\S]{0,300}openSettingsToUpdate\(\)/.test(appSrc),
+    '★ 点版本号统一跳「设置 → 软件更新」锚点（v2.0.27，不再区分有无新版本）；运行环境细节走「关于」窗口');
   ok(/renderUpdate\(\)/.test(appSrc) && /applyUpdateState\(/.test(appSrc),
     '快照到了就重绘更新块（不是重开一次窗口）');
   ok((appSrc.match(/API\.on\('ql:update-state'/g) || []).length === 1, '只订阅一次更新快照事件');
@@ -3981,12 +3990,27 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(!/applyAutostart\(true\)/.test(mainBoot.slice(0, mainBoot.indexOf('function applyAutostart('))),
         '启动流程里不能再有裸的 applyAutostart(true) 绕过这道闸');
 
-      // 空的「桌面收纳」不占侧栏位置
+      // 空的「桌面收纳」不占侧栏位置；有内容时画在「收藏」下面（跟目录式视图排一起、带图标）
       const navSrcS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
-      ok(/if \(g\.id === 'stash' && !g\.items\.length\) return;/.test(navSrcS),
-        '★★ 空的「桌面收纳」不画到侧栏（用户要求「开启收纳才显示、关闭不显示」）');
+      ok(/const stash = state\.config\.groups\.find\(g => g\.id === 'stash'\)[\s\S]{0,300}stash\.items\.length/.test(navSrcS)
+        && /navRow\('stash', '🗃️', '桌面收纳', stash\.items\.length\)/.test(navSrcS),
+        '★★ 空的「桌面收纳」不画到侧栏；有内容时作为固定行画在「收藏」下面、带 🗃️ 图标');
+      ok(/if \(g\.id === 'stash'\) return;/.test(navSrcS),
+        '★ 桌面收纳在固定位画过了，分组循环里跳过它（别画两遍）');
       ok(/cur\.id === 'stash' && !cur\.items\.length\)\) state\.active = 'all'/.test(navSrcS),
         '★ 正在看收纳组时它被搬空（还原）→ 自动回到「全部」，不会停在一个已消失的分组上');
+
+      // —— v2.0.27：删除语义按视图/分组区分 ——
+      const appSrcD = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      ok(/if \(state\.active === 'recent'\) \{[\s\S]{0,400}f\.i\.lastUsed = 0/.test(appSrcD),
+        '★★ 「最近使用」里删除 = 只清 lastUsed（最近记录），图标本身留在原分组');
+      ok(/f\.g\.id === 'stash'\) \{[\s\S]{0,300}请用「还原」/.test(appSrcD),
+        '★★ 桌面收纳组的项在 deleteItem 里兜底拒绝删除，引导走「还原」');
+      ok(/const delBtn = groupId === 'stash'[\s\S]{0,300}data-act="del"/.test(appSrcD),
+        '★★ 桌面收纳组的卡片不渲染「删除」按钮（deleteBtn 空串）');
+      ok(/const ownerOf = new Map\(\)[\s\S]{0,300}ownerOf\.set\(i\.id, g\.id\)/.test(appSrcD)
+        && /ownerOf\.get\(i\.id\)/.test(appSrcD),
+        '★ 卡片按「真实所属分组」决定是否给删除按钮（跟视图无关，最近使用里也能认出收纳组）');
       ok(!/g\.id === 'stash' \|\| g\.id === 'apps'/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8')),
         '★ buildGroups 不再"单独放行空 stash"（它已经不是默认组了，改为首次收纳时按需创建）');
     }

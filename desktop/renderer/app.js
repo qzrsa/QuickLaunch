@@ -312,12 +312,17 @@ function renderNav() {
   rows.push(navRow('recent', '🕘', '最近使用', recentItems().length));
   rows.push(navRow('fav', '⭐', '收藏', favItems().length));
 
+  // ★ v2.0.27：桌面收纳放到「收藏」下面，跟上面三个目录式视图排在一起、带个图标。
+  //   逻辑不变：有内容（启用收纳）才显示，「还原」搬空后自动消失。
+  const stash = state.config.groups.find(g => g.id === 'stash');
+  if (stash && stash.items.length) {
+    rows.push(navRow('stash', '🗃️', '桌面收纳', stash.items.length));
+  }
+
   rows.push('<div class="nav-label">分组</div>');
   state.config.groups.forEach(g => {
-    // ★ v2.0.22：空的「桌面收纳」不占侧栏位置 —— 「开启收纳才显示，关闭就不显示」。
-    //   收纳进东西自然出现，「还原」搬空后自动消失，不用额外开关。
-    //   组本身留在配置里（收纳/还原/快照都按固定 id 'stash' 认人），只是不画出来。
-    if (g.id === 'stash' && !g.items.length) return;
+    // 桌面收纳已经画到上面的固定位（收藏下面），这里跳过它，别画两遍
+    if (g.id === 'stash') return;
     rows.push(`<button class="nav-item ${state.active === g.id ? 'active' : ''}"
         data-nav="${esc(g.id)}" draggable="true" style="--c:${esc(g.color || PALETTE[0])}" title="${esc(g.name)}">
       <i class="dot"></i><span class="nm">${esc(g.name)}</span>
@@ -442,7 +447,7 @@ function sortItems(list) {
   return arr;
 }
 
-function cardHTML(item, color, delay) {
+function cardHTML(item, color, delay, groupId) {
   const t = TYPE_INFO[item.type] ? item.type : 'app';
   const sub = item.desc || shortPath(item.path) || '';
   const missing = item._exists === false;
@@ -456,6 +461,11 @@ function cardHTML(item, color, delay) {
   const pickMark = state.editMode
     ? '<span class="pick" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.4 6.2l2.3 2.4 4.7-5.2"/></svg></span>'
     : '';
+  // ★ v2.0.27：桌面收纳组里的项不给「删除」按钮 —— 那儿的文件是被收纳搬进来的，
+  //   删启动项会让文件变孤儿（下次「补全未识别的项」又把它列出来）；统一走「还原」。
+  const delBtn = groupId === 'stash'
+    ? ''
+    : '<button class="act del" data-act="del" title="删除">🗑</button>';
   return `<article class="${cls}" tabindex="0" data-id="${esc(item.id)}"
     aria-selected="${picked ? 'true' : 'false'}"
     style="--c:${esc(color)};animation-delay:${delay}ms">
@@ -465,7 +475,7 @@ function cardHTML(item, color, delay) {
       <button class="act" data-act="folder" title="打开所在位置">📂</button>
       <button class="act" data-act="fav" title="${item.favorite ? '取消收藏' : '加入收藏'}">${item.favorite ? '★' : '☆'}</button>
       <button class="act" data-act="edit" title="编辑">✎</button>
-      <button class="act del" data-act="del" title="删除">🗑</button>
+      ${delBtn}
     </div>
     <div class="card-top">
       <div class="tile">${iconHtml(item, TYPE_INFO[t].icon)}</div>
@@ -496,6 +506,9 @@ function render(opts) {
   }
 
   const groups = viewGroups();
+  // ★ 每项属于哪个**真实分组**（跟视图无关）：桌面收纳的项在「全部/最近使用」里也要隐藏删除按钮
+  const ownerOf = new Map();
+  state.config.groups.forEach(g => (g.items || []).forEach(i => ownerOf.set(i.id, g.id)));
   const sections = groups.map(g => ({
     g, items: sortItems((g.items || []).filter(matches)),
   })).filter(s => s.items.length || (!state.q && state.active !== 'recent' && state.active !== 'fav'));
@@ -542,12 +555,12 @@ function render(opts) {
       if (!items.length) return;
       html += `<div class="section-head"><span>${esc(g.icon || '')} ${esc(g.name)}</span><span class="line"></span></div>`;
       html += `<div class="grid" data-gid="${esc(g.id)}" style="margin-bottom:24px">`
-        + items.map(i => cardHTML(i, g.color || PALETTE[0], Math.min(n++ * 20, 400))).join('')
+        + items.map(i => cardHTML(i, g.color || PALETTE[0], Math.min(n++ * 20, 400), ownerOf.get(i.id))).join('')
         + `</div>`;
     });
     if (canAdd) html += `<div class="grid">${ADD_CARD}</div>`;
   } else {
-    const flat = sections.flatMap(s => s.items.map(i => cardHTML(i, s.g.color || PALETTE[0], Math.min(n++ * 20, 400))));
+    const flat = sections.flatMap(s => s.items.map(i => cardHTML(i, s.g.color || PALETTE[0], Math.min(n++ * 20, 400), ownerOf.get(i.id))));
     const showAdd = canAdd && state.active !== 'recent' && state.active !== 'fav';
     // 只有"整格恰好属于同一个真实分组"时才允许拖动排序，
     // 否则（搜索/非自定义排序把多个分组压平）顺序无法映射回数据
@@ -929,6 +942,31 @@ async function blankMenu() {
 async function deleteItem(id) {
   const f = findItem(id);
   if (!f) return;
+
+  // ★ v2.0.27：在「最近使用」里删 = 只清除"最近使用"这条记录，图标本身留在原分组。
+  //   用户是想把常用列表里的老面孔挪走，不是把程序从启动器里删掉。
+  if (state.active === 'recent') {
+    const ok = await confirmDialog({
+      icon: '🕘', title: '从最近使用移除？',
+      text: `${f.i.name}（只移除"最近使用"里的这条记录，图标本身还在原分组）`,
+      okText: '移除', danger: false,
+    });
+    if (!ok) return;
+    f.i.lastUsed = 0;
+    const r = await API.saveConfig(state.config);
+    if (!r.ok) return toast('bad', '移除失败', r.msg);
+    toast('ok', '已从最近使用移除', f.i.name);
+    await refresh();
+    return;
+  }
+
+  // ★ 桌面收纳组的项没有删除按钮（cardHTML 里已按 owner 组隐藏），这里再兜底一道：
+  //   万一路径漏进来（键盘 Delete / 右键），也别真删 —— 那儿的文件是收纳搬进来的，
+  //   删启动项会把文件变孤儿，统一走「还原」。
+  if (f.g.id === 'stash') {
+    return toast('info', '桌面收纳里的项请用「还原」', '文件是收纳搬进来的，删了启动项文件会变成孤儿；要清空请点「还原」。');
+  }
+
   const ok = await confirmDialog({
     title: '删除这个启动项？',
     text: `${f.i.name}（${shortPath(f.i.path)}）`,
@@ -3814,9 +3852,9 @@ function bind() {
   $('#btnAboutCopy').addEventListener('click', copyDiag);
   $('#conn').addEventListener('click', () => {
     if (PREVIEW) return;
-    // 检测到新版本（可更新）时，点版本号直接进「设置 → 软件更新」；否则看「关于」
-    if (updAlert(state.update)) openSettingsToUpdate();
-    else openAbout();
+    // ★ v2.0.27：点版本号统一跳「设置 → 软件更新」锚点（用户明确要求）。
+    //   想看运行环境细节的，走「关于」窗口（设置页脚 / 侧栏「关于」按钮）。
+    openSettingsToUpdate();
   });
 
   /* 弹窗关闭 */
