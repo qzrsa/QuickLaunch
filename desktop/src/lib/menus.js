@@ -33,9 +33,12 @@ function cardMenuTemplate(item) {
   tpl.push({ label: '多选编辑…', click: () => 'multiselect' });
   // ★ v2.0.27：桌面收纳组的项不给「删除」—— 文件是收纳搬进来的，删启动项会变孤儿，
   //   统一走「还原」。groupId 由渲染层 `Object.assign({}, f.i, { groupId: f.g.id })` 带进来。
-  if ((item && item.groupId) !== 'stash') {
+  // ★★ v2.0.28：在「最近使用」里删除 = 只清这条记录（图标留在原分组），所以哪怕是收纳组的项，
+  //   右键也得给「从最近使用移除」（inRecent 由渲染层带进来），否则用户清不掉这类记录。
+  const inRecent = !!(item && item.inRecent);
+  if (!((item && item.groupId) === 'stash' && !inRecent)) {
     tpl.push({ type: 'separator' });
-    tpl.push({ label: '删除', click: () => 'del' });
+    tpl.push({ label: inRecent ? '从最近使用移除' : '删除', click: () => 'del' });
   }
   return tpl;
 }

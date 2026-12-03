@@ -3552,7 +3552,7 @@ function bind() {
       if (card.dataset.add) return blankMenu();
       const f = findItem(card.dataset.id);
       if (!f) return blankMenu();
-      const act = await API.cardMenu(Object.assign({}, f.i, { groupId: f.g.id }));
+      const act = await API.cardMenu(Object.assign({}, f.i, { groupId: f.g.id, inRecent: state.active === 'recent' }));
       if (act) await cardAction(act, card.dataset.id);
       return;
     }

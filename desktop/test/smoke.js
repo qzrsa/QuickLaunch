@@ -412,6 +412,12 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
   ct = menus.cardMenuTemplate({ type: 'app', path: 'C:\\a.lnk', groupId: 'apps' });
   acts = ct.filter(i => typeof i.click === 'function').map(i => i.click());
   ok(acts.includes('del'), '普通分组的卡片菜单仍有「删除」');
+  // ★★ v2.0.28：最近使用里删除=清记录，收纳组的项也得给「从最近使用移除」
+  ct = menus.cardMenuTemplate({ type: 'app', path: 'C:\\stash\\x.lnk', groupId: 'stash', inRecent: true });
+  acts = ct.filter(i => typeof i.click === 'function').map(i => i.click());
+  ok(acts.includes('del') && labels(ct).includes('从最近使用移除'),
+    '★★ 最近使用视图里，收纳组的项右键也有「从最近使用移除」（只清记录，不删图标）');
+  ok(!labels(ct).includes('删除'), '最近使用里不再出现「删除」字样（避免误以为会删掉图标）');
 
   // —— 分组 ——
   const gt = menus.groupMenuTemplate({ name: '常用', icon: '🚀', count: 3, color: '#7c5cff' });
@@ -4013,6 +4019,8 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ 「最近使用」里删除按钮的悬停提示改成「从最近使用移除」');
       ok(/navBtn\.dataset\.nav === 'stash'\) return blankMenu\(\)/.test(appSrcD),
         '★★ 「桌面收纳」右键走空白菜单（跟全部/最近/收藏一样），不出现「删除分组」');
+      ok(/API\.cardMenu\(Object\.assign\(\{\}, f\.i, \{ groupId: f\.g\.id, inRecent: state\.active === 'recent' \}\)\)/.test(appSrcD),
+        '★★ 卡片右键把「是否在最近使用」带进菜单（菜单据此给「从最近使用移除」）');
       ok(/const ownerOf = new Map\(\)[\s\S]{0,300}ownerOf\.set\(i\.id, g\.id\)/.test(appSrcD)
         && /ownerOf\.get\(i\.id\)/.test(appSrcD),
         '★ 卡片按「真实所属分组」决定是否给删除按钮（跟视图无关，最近使用里也能认出收纳组）');
