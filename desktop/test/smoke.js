@@ -4000,14 +4000,19 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(/cur\.id === 'stash' && !cur\.items\.length\)\) state\.active = 'all'/.test(navSrcS),
         '★ 正在看收纳组时它被搬空（还原）→ 自动回到「全部」，不会停在一个已消失的分组上');
 
-      // —— v2.0.27：删除语义按视图/分组区分 ——
+      // —— v2.0.27/v2.0.28：删除语义按视图/分组区分 ——
       const appSrcD = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
       ok(/if \(state\.active === 'recent'\) \{[\s\S]{0,400}f\.i\.lastUsed = 0/.test(appSrcD),
         '★★ 「最近使用」里删除 = 只清 lastUsed（最近记录），图标本身留在原分组');
       ok(/f\.g\.id === 'stash'\) \{[\s\S]{0,300}请用「还原」/.test(appSrcD),
         '★★ 桌面收纳组的项在 deleteItem 里兜底拒绝删除，引导走「还原」');
-      ok(/const delBtn = groupId === 'stash'[\s\S]{0,300}data-act="del"/.test(appSrcD),
-        '★★ 桌面收纳组的卡片不渲染「删除」按钮（deleteBtn 空串）');
+      ok(/const delBtn = \(groupId === 'stash' && !inRecent\)[\s\S]{0,300}data-act="del"/.test(appSrcD),
+        '★★ 桌面收纳组普通视图不给删除按钮；「最近使用」里例外（删除=清记录，得给）');
+      ok(/const inRecent = state\.active === 'recent'/.test(appSrcD)
+        && /title="\$\{inRecent \? '从最近使用移除' : '删除'\}"/.test(appSrcD),
+        '★ 「最近使用」里删除按钮的悬停提示改成「从最近使用移除」');
+      ok(/navBtn\.dataset\.nav === 'stash'\) return blankMenu\(\)/.test(appSrcD),
+        '★★ 「桌面收纳」右键走空白菜单（跟全部/最近/收藏一样），不出现「删除分组」');
       ok(/const ownerOf = new Map\(\)[\s\S]{0,300}ownerOf\.set\(i\.id, g\.id\)/.test(appSrcD)
         && /ownerOf\.get\(i\.id\)/.test(appSrcD),
         '★ 卡片按「真实所属分组」决定是否给删除按钮（跟视图无关，最近使用里也能认出收纳组）');

@@ -463,9 +463,12 @@ function cardHTML(item, color, delay, groupId) {
     : '';
   // ★ v2.0.27：桌面收纳组里的项不给「删除」按钮 —— 那儿的文件是被收纳搬进来的，
   //   删启动项会让文件变孤儿（下次「补全未识别的项」又把它列出来）；统一走「还原」。
-  const delBtn = groupId === 'stash'
+  // ★★ 例外（v2.0.28）：在「最近使用」视图里，删除 = 只清这条记录（图标留在原分组），
+  //   所以哪怕是桌面收纳里的文件/目录，也该有删除按钮，否则用户清不掉这类记录。
+  const inRecent = state.active === 'recent';
+  const delBtn = (groupId === 'stash' && !inRecent)
     ? ''
-    : '<button class="act del" data-act="del" title="删除">🗑</button>';
+    : `<button class="act del" data-act="del" title="${inRecent ? '从最近使用移除' : '删除'}">🗑</button>`;
   return `<article class="${cls}" tabindex="0" data-id="${esc(item.id)}"
     aria-selected="${picked ? 'true' : 'false'}"
     style="--c:${esc(color)};animation-delay:${delay}ms">
@@ -3558,6 +3561,9 @@ function bind() {
     const navBtn = el.closest('[data-nav]');
     if (navBtn) {
       e.preventDefault();
+      // ★ v2.0.28：「桌面收纳」不再是普通分组（不能手动删除、开启才显示），
+      //   右键跟「全部 / 最近使用 / 收藏」一样走空白菜单，不出现「删除分组」。
+      if (navBtn.dataset.nav === 'stash') return blankMenu();
       const g = state.config.groups.find(x => x.id === navBtn.dataset.nav);
       // 「全部 / 最近使用 / 收藏」是虚拟视图，没有分组实体 → 退回空白菜单
       if (!g) return blankMenu();
