@@ -1151,10 +1151,12 @@ function popupMenu(evt, template) {
  * 避免「提图标 / 落组」这套逻辑写两份、日后漂移。 */
 
 /** 提图标 + 落组 + 写盘。groupId=null 且智能分类开启 → 分散归类；否则整批进指定/兜底组。 */
-async function finalizeImport(cfg, r, { groupId = null, emit = null } = {}) {
+async function finalizeImport(cfg, r, { groupId = null, emit = null, smart: forceSmart = null } = {}) {
   // 落点：groupId 失效（拖到虚拟视图 / 分组刚被删）→ 视为未指定
   if (groupId && !cfg.groups.some(x => x.id === groupId)) groupId = null;
-  const smart = cfg.settings.smartClassify !== false && !groupId;
+  // ★ v2.0.33：收纳进来的项也要分类（用户要求：桌面收进来的游戏同时出现在「游戏」组），
+  //   所以 importStashed 传 smart:true 强制走分类，不受「智能分类」总开关影响。
+  const smart = forceSmart === null ? (cfg.settings.smartClassify !== false && !groupId) : !!forceSmart;
 
   const total = r.items.length;
   const progress = (phase, done) => { if (emit) emit({ phase, done, total }); };
@@ -1303,8 +1305,11 @@ async function importStashed(cfg, paths, emit, { recordIds = true } = {}) {
     if (built.items.length) {
       // 只转提图标那半边进度：finalizeImport 自己也会发一个 done，
       // 外层（收纳 / 还原）还要再发一次收尾，别让进度条收到两个 done。
+      // ★★ v2.0.33：不再强制 `groupId:'stash'` —— 收纳来的东西按分类落到各自的分组
+      //   （游戏→「游戏」、网址→「网站」…）；「桌面收纳」由 stashIds 渲染成镜像视图，
+      //   同一份数据两个入口，与「最近使用」「收藏」同一套机制。
       const fin = await finalizeImport(cfg, built, {
-        groupId: 'stash',
+        smart: true,
         emit: p => { if (emit && p.phase !== 'done') emit(p); },
       });
       added = fin.added || 0;
@@ -1399,9 +1404,15 @@ async function rehomeToStash(cfg, fromPaths) {
     for (let i = grp.items.length - 1; i >= 0; i--) {
       const it = grp.items[i];
       if (!want.has(importer.keyOf(it))) continue;
-      if (grp.id !== 'stash') {
+      // ★ v2.0.33：这里的职责只剩"打来源标记"。项本身按分类留在原组（或从 stash 组挪去分类组），
+      //   「桌面收纳」已改成镜像视图，不再往那个组里塞东西。
+      if (grp.id === 'stash') {
         grp.items.splice(i, 1);
-        g.items.unshift(it);   // 搬进收纳组后放在最前面，用户一眼看到
+        const c = classify.classifyItem(it, classifyRules);
+        const dst = c ? store.ensureGroupByName(cfg, c.name, c.icon)
+          : store.ensureGroup(cfg, 'dropped', '拖入的快捷方式', '📥');
+        if (!dst.items) dst.items = [];
+        dst.items.unshift(it);
         n++;
       }
       if (!known.has(it.id)) { known.add(it.id); cfg.settings.stashIds.push(it.id); }
@@ -1556,15 +1567,17 @@ async function stashTasks(cfg, tasks, emit) {
 }
 
 /**
- * 「补全未识别的项」的唯一实现（IPC 与 `--sync-probe` 共用）。
+ * 「补全未识别的项」的唯一实现（IPC、启动自动对账与 `--sync-probe` 共用）。
  *
  * 三个来源：用户桌面 → 公共桌面 → 收纳目录。拿磁盘现状跟配置对账，谁缺列谁。
  * ★★ 这一步**不依赖轮询基线**，所以程序关着时放到桌面上的东西也能被抓到 ——
  *   那正是"桌面上明明有、启动器里就是没有"最常见的原因。
  * ★ 桌面那两处用 `desktopwatch.isJunk` 过滤（否则 desktop.ini 会被列成"未识别"），
  *   收纳目录用 `stash.shouldStash`（与收纳本身同一套跳过规则）。
+ *
+ * @param {object} opt.full  `true` → 返回**全部**未识别项（界面只列前 500，自动对账要一个不漏）。
  */
-async function scanUnrecognized() {
+async function scanUnrecognized({ full = false } = {}) {
   try {
     const cfg = store.load();
     const sdir = stashDirOf(cfg);
@@ -1601,11 +1614,12 @@ async function scanUnrecognized() {
     let map = new Map();
     if (lnks.length) { try { map = await importer.resolveShortcuts(lnks); } catch { /* 全解析不到就都按快捷方式本身算 */ } }
 
-    const r = stashsync.findMissing(entries.map(x => x.full), cfg.groups, {
+    const deps = {
       resolveLnk: src => map.get(src) || null,
       readUrl: f => { const s = urlsc.readUrlShortcut(f, { fs }); return s ? s.url : ''; },
       isDir: f => { try { return fs.statSync(f).isDirectory(); } catch { return false; } },
-    });
+    };
+    const r = stashsync.findMissing(entries.map(x => x.full), cfg.groups, deps);
 
     // 补回来源标记（findMissing 只认路径，来源由这里贴）
     const whereOf = new Map(entries.map(x => [x.full, x.where]));
@@ -1613,51 +1627,180 @@ async function scanUnrecognized() {
     const byWhere = { desktop: 0, shared: 0, stash: 0 };
     for (const m of missing) byWhere[m.where] = (byWhere[m.where] || 0) + 1;
 
+    /* ★★ v2.0.33：还有一类"差"不叫未识别 —— 配置里**认得**、但 `stashIds` 没记。
+       「桌面收纳」是镜像视图，成员就靠 stashIds 算，漏记 = 文件夹里有、收纳组里没有
+       （真机 210 vs 104）。这里一并算出来，由启动对账补记（只补 id，不动文件）。 */
+    const unlinked = stashsync.findUnlinked(
+      entries.filter(x => x.where === 'stash').map(x => x.full), cfg.groups, cfg.settings.stashIds, deps);
+
     const CAP = 500;   // 界面上一屏列不了那么多，超出的报个数字
     return {
       ok: true, dir: sdir, roots: roots.map(x => x.dir),
       total: r.total, inApp: r.inApp, count: missing.length,
       counts, byWhere,
-      missing: missing.slice(0, CAP),
-      more: Math.max(0, missing.length - CAP),
+      // ★ 自动对账要一个不漏（截 500 就意味着第 501 个以后永远补不上，而且下次启动还会算"缺"）
+      missing: full ? missing : missing.slice(0, CAP),
+      more: full ? 0 : Math.max(0, missing.length - CAP),
+      unlinkedCount: unlinked.length,
+      unlinked: full ? unlinked : unlinked.slice(0, CAP),
     };
   } catch (e) {
     return { ok: false, msg: e.message };
   }
 }
 
-/* ---------------------------------------------------- 桌面新增图标自动同步
- * 低频轮询（2.5s）读桌面目录、跟上次快照 diff，发现新增 → 过滤 → 走 finalizeImport 落库。
- * 只加新、不删（删除走「清理无效项」）；程序运行时才监控；首次开启把当前桌面记为基线（不导既有文件）。
- * ★★ v2.0.23：**两个目录都要看** —— 用户桌面 + 公共桌面（`%PUBLIC%\Desktop`）。
+/* ---------------------------------------------------- 启动自动对账
+ * 为什么非有不可（用户报的真事故）：
+ *   轮询只看得见**变化**。程序关着时放进收纳目录的、以及更早版本"搬了文件却没写进配置"
+ *   （搬文件与落库是两步，第二步失败只 `console.warn`）的那些，基线里本来就有 →
+ *   永远算不出"新增" → 界面上就是"文件夹里有 211 个，收纳里只有 102 个"。
+ *   所以每次启动先拿磁盘现状跟配置对一次账，把缺的索引补上。
+ *
+ * ★★ 边界（三条都不能越）：
+ *   ① **只补索引，不动文件** —— 不搬、不删、不改任何东西（搬东西只有「收纳」能干）。
+ *   ② 收纳目录来的记 `settings.stashIds`（还原时按它撤项）；桌面/公共桌面来的**不记**
+ *      （文件没搬过，记了会被下一次「还原」误删 —— 那不是它的文件）。
+ *   ③ 写盘前先备份；备份写不出来就整批放弃（与「清理无效项」「一键整理」同一套规矩）。
+ */
+async function autoReconcile() {
+  const r = await scanUnrecognized({ full: true });
+  if (!r.ok) {
+    console.warn('[sync] 启动对账失败：' + r.msg);
+    return { ok: false, added: 0, linked: 0, msg: r.msg };
+  }
+  if (!r.count && !r.unlinkedCount) return { ok: true, added: 0, linked: 0, count: 0 };
+
+  const cfg = store.load();
+  const fromStash = [];
+  const fromDesk = [];
+  for (const m of r.missing) (m.where === 'stash' ? fromStash : fromDesk).push(m.src);
+
+  let backup = '';
+  try { backup = writeConfigBackup(cfg, 'autosync'); }
+  catch (e) {
+    console.warn('[sync] 备份没写成，已放弃启动对账：' + e.message);
+    return { ok: false, added: 0, linked: 0, msg: e.message };
+  }
+
+  let added = 0;
+  try {
+    if (fromStash.length) added += await importStashed(cfg, fromStash, null, { recordIds: true });
+    // 桌面上还没收走的：跟"拖入"一样走智能分类，不记 stashIds
+    if (fromDesk.length) added += await importStashed(cfg, fromDesk, null, { recordIds: false });
+  } catch (e) {
+    console.warn('[sync] 启动对账导入失败：' + e.message);
+  }
+
+  /* ② 补记 stashIds：配置认得、但没收进镜像视图的那些（只写 id，不动文件）。
+     ★ 必须重新 load 一遍：`importStashed` 刚刚可能新增了一批项、也存过盘。 */
+  let linked = 0;
+  try {
+    const cur = store.load();
+    const want = (r.unlinked || []).map(x => x.id);
+    if (want.length) {
+      const ids = Array.isArray(cur.settings.stashIds) ? cur.settings.stashIds : [];
+      const set = new Set(ids.map(String));
+      for (const id of want) if (!set.has(String(id))) { set.add(String(id)); ids.push(id); linked++; }
+      if (linked) {
+        cur.settings.stashIds = ids;
+        store.save(cur);
+      }
+    }
+  } catch (e) {
+    console.warn('[sync] 补记 stashIds 失败：' + e.message);
+  }
+
+  if (added || linked) {
+    buildTray();
+    try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+    try {
+      win?.webContents.send('ql:autosync', {
+        added,
+        linked,
+        missing: r.count,
+        byWhere: r.byWhere,
+      });
+    } catch { /* 窗口没了就算了 */ }
+  }
+  console.log('[sync] 启动对账：未识别 ' + r.count + ' 项（收纳 ' + fromStash.length
+    + ' + 桌面 ' + fromDesk.length + '）→ 已补入 ' + added + ' 项'
+    + (linked ? '；收纳夹里认回 ' + linked + ' 项（补记 stashIds）' : ''));
+  return { ok: true, added, linked, count: r.count, unlinkedCount: r.unlinkedCount, byWhere: r.byWhere, backup };
+}
+
+/* ---------------------------------------------------- 桌面/收纳新增图标自动同步
+ * 低频轮询（2.5s）读目录、跟上次快照 diff，发现新增 → 过滤 → 落库。
+ * 只加新、不删（删除走「清理无效项」）；程序运行时才监控；首次开启把当前目录记为基线（不导既有文件）。
+ * ★★ v2.0.23：**两个桌面都要看** —— 用户桌面 + 公共桌面（`%PUBLIC%\Desktop`）。
  *   Windows 把这两个目录合并显示成"桌面"，但 `app.getPath('desktop')` 只给用户桌面；
- *   用户往桌面放东西时，安装程序 / 某些软件写的是公共桌面，旧代码完全看不见。 */
+ *   用户往桌面放东西时，安装程序 / 某些软件写的是公共桌面，旧代码完全看不见。
+ * ★★ v2.0.33：**收纳目录也看** —— 手动往里拖东西时运行期也能被发现（只补索引，不搬文件）。 */
 
 let deskWatchTimer = null;
 let deskWatchBase = null;      // Map<dir, Set<name>> —— 每个监控目录一份基线
+let deskWatchKind = null;      // Map<dir, 'desktop'|'shared'|'stash'> —— 这个目录走哪套规则
+
+/**
+ * 轮询要看的全部目录 + 各自走哪套规则。
+ *
+ * ★★ v2.0.33：收纳目录也算一个"入口"。用户手动把东西拖进 `桌面收纳\` 文件夹时，
+ *   程序这边**看不到任何事件** —— 以前只在启动时对账一次，运行期间拖进去的永远不出现。
+ *   轮询按目录分规则：桌面两处走 `desktopwatch.shouldSync`（可关、可只认快捷方式），
+ *   收纳目录走 `stash.shouldStash`（全格式含文件夹，与收纳本身同一套跳过规则）。
+ */
+function watchDirsOf(cfg) {
+  const out = [];
+  const add = (dir, where) => {
+    if (!dir) return;
+    let abs;
+    try { abs = path.resolve(dir); } catch { return; }
+    if (out.some(x => x.dir.toLowerCase() === abs.toLowerCase())) return;
+    out.push({ dir: abs, where });
+  };
+  // 桌面两处仍由 desktopWatchDirs() 唯一算（QL_DESKTOP_DIR 的探针覆盖也只在那一处）
+  const pub = sharedDesktopDir();
+  let pubAbs = '';
+  try { pubAbs = pub ? path.resolve(pub).toLowerCase() : ''; } catch { pubAbs = ''; }
+  for (const d of desktopWatchDirs()) {
+    let abs = '';
+    try { abs = path.resolve(d).toLowerCase(); } catch { abs = ''; }
+    add(d, (pubAbs && abs === pubAbs) ? 'shared' : 'desktop');
+  }
+  let sdir = '';
+  try { sdir = stashDirOf(cfg || store.load()); } catch { sdir = ''; }
+  add(sdir, 'stash');
+  return out;
+}
 
 function startDesktopWatch() {
   stopDesktopWatch();
-  const dirs = desktopWatchDirs();
+  let cfg = null;
+  try { cfg = store.load(); } catch { cfg = null; }
+  const list = watchDirsOf(cfg);
+  const dirs = list.map(x => x.dir);
   if (!dirs.length) return;
   deskWatchBase = new Map(dirs.map(d => [d, desktopwatch.snapshot(d, fs)]));
+  deskWatchKind = new Map(list.map(x => [x.dir, x.where]));
   deskWatchTimer = setInterval(desktopWatchTick, 2500);
-  console.log('[desk] 桌面同步开启 ' + dirs.map(d => d + '(' + (deskWatchBase.get(d).size) + ')').join(' + '));
+  console.log('[desk] 桌面/收纳同步开启 ' + list.map(x =>
+    x.dir + '(' + (deskWatchBase.get(x.dir).size) + ',' + x.where + ')').join(' + '));
 }
 
 function stopDesktopWatch() {
   if (deskWatchTimer) { clearInterval(deskWatchTimer); deskWatchTimer = null; }
   deskWatchBase = null;
+  deskWatchKind = null;
 }
 
 async function desktopWatchTick() {
   if (!deskWatchBase) return;
 
   // 逐目录 diff：公共桌面的条目也要带上它自己的目录，才知道待会儿能不能搬
-  const found = [];   // {dir, name, isDir}
+  const found = [];   // {dir, name, isDir, where}
   for (const [dir, base] of deskWatchBase) {
     const cur = desktopwatch.snapshot(dir, fs);
-    for (const name of desktopwatch.diffNew(base, cur)) found.push({ dir, name, isDir: cur.get(name) });
+    const where = (deskWatchKind && deskWatchKind.get(dir)) || 'desktop';
+    for (const name of desktopwatch.diffNew(base, cur)) found.push({ dir, name, isDir: cur.get(name), where });
     deskWatchBase.set(dir, cur);   // 无论成败都更新基线，避免同一个文件反复试
   }
   if (!found.length) return;
@@ -1665,27 +1808,49 @@ async function desktopWatchTick() {
   const cfg = store.load();
   const all = !!cfg.settings.desktopWatchAll;
   const stashNew = !!cfg.settings.desktopStashNew;
-  // ★ 「新图标直接收进收纳」开着时用**收纳那套规则**（全格式 + 含文件夹），
-  //   否则桌面永远搬不空 —— 只认 .lnk/.url/.exe 的话 txt/png/文件夹压根不进来。
-  const pass = found.filter(x => desktopwatch.shouldSync(x.name, { all, stash: stashNew, isDir: x.isDir }));
+
+  // ★ 分规则过滤。收纳目录里新出现的东西**只补索引**（文件本来就在收纳目录，
+  //   不需要搬），所以不受「接管桌面」开关影响 —— 那开关管的是"桌面上的要不要搬走"。
+  const pass = found.filter(x => (x.where === 'stash'
+    ? stash.shouldStash(x.name)
+    : desktopwatch.shouldSync(x.name, { all, stash: stashNew, isDir: x.isDir })));
   if (!pass.length) return;
 
-  console.log('[desk] 发现新增 ' + pass.length + ' 项：' + pass.map(x => x.name).join('、'));
+  // ① 收纳目录里新出现的（手动拖进去的、别处复制进来的）→ 只补索引，记 stashIds
+  const fromStash = pass.filter(x => x.where === 'stash');
+  if (fromStash.length) {
+    try {
+      const paths = fromStash.map(x => path.join(x.dir, x.name));
+      const added = await importStashed(cfg, paths, null, { recordIds: true });
+      if (added) {
+        console.log('[desk] 收纳目录新增 ' + fromStash.length + ' 项，已补进启动器 ' + added + ' 项');
+        buildTray();
+        try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+      }
+    } catch (e) {
+      console.warn('[desk] 收纳目录补索引失败：', e.message);
+    }
+  }
+  // 桌面两处的条目走原来的两条路（接管搬走 / 只导入启动项），别跟收纳目录混在一起
+  const passDesk = pass.filter(x => x.where !== 'stash');
+  if (!passDesk.length) return;
+
+  console.log('[desk] 发现新增 ' + passDesk.length + ' 项：' + passDesk.map(x => x.name).join('、'));
 
   // ① 接管桌面：新图标直接搬进收纳目录并收进「桌面收纳」分组（默认关）
   //    ★ v2.0.25：**两个桌面都搬**。以前以为公共桌面"不可写"，实测 ACL 里
   //      QZRS 有 Delete 权限 —— 只是不能新建文件；而搬走 = 复制 + 删源，不需要新建。
   //      搬不动的那几项（个别 ACL 更严的）退回 ② 只导入启动项。
-  let rest = pass;
-  if (stashNew && pass.length) {
+  let rest = passDesk;
+  if (stashNew && passDesk.length) {
     try {
-      const r = await stashTasks(cfg, pass.map(x => ({ dir: x.dir, name: x.name })), null);
+      const r = await stashTasks(cfg, passDesk.map(x => ({ dir: x.dir, name: x.name })), null);
       if (r.moved) {
         console.log('[desk] 已收进收纳 ' + r.moved + ' 项 → ' + r.dir
           + (r.failed.length ? '，' + r.failed.length + ' 项没搬动' : ''));
       }
       const badKeys = new Set((r.failed || []).map(f => f.dir + '|' + f.name));
-      rest = pass.filter(x => badKeys.has(x.dir + '|' + x.name));
+      rest = passDesk.filter(x => badKeys.has(x.dir + '|' + x.name));
     } catch (e) {
       console.warn('[desk] 收进收纳失败：', e.message);
     }
@@ -1869,9 +2034,32 @@ function registerIpc() {
         }
       }
 
+      // ★★ v2.0.33：改名要**同步改启动器里的项名**。之前只改文件、不动配置，
+      //   结果磁盘上已经是「星布谷地.lnk」，界面上还写着「星布谷地 (3)」——
+      //   用户看到的就是"根本没改"。
+      //   匹配口径：项名等于旧文件名去扩展名（收纳导入时就是这么取名的），
+      //   且**只改来源=收纳的项**（stashIds 里记着的），避免误伤别的分组里碰巧同名的项。
+      let renamedItems = 0;
+      if (renamed.length) {
+        const stemOf = n => String(n || '').replace(/\.[^.]+$/, '');
+        const owned = new Set(Array.isArray(cfg.settings.stashIds) ? cfg.settings.stashIds : []);
+        for (const r of renamed) {
+          const oldStem = stemOf(r.from);
+          const newStem = stemOf(r.to);
+          if (!oldStem || !newStem || oldStem === newStem) continue;
+          for (const g of (cfg.groups || [])) {
+            for (const it of (g.items || [])) {
+              if (!it || !owned.has(it.id)) continue;
+              if (String(it.name) !== oldStem) continue;
+              it.name = newStem;
+              renamedItems++;
+            }
+          }
+        }
+      }
+
       // 配置里 path 正好指向被删文件的项跟着移除（不然留一堆打不开的死项）。
       // ★ 收纳时会 .lnk 解析成 exe 路径，所以大多数项并不指向文件本身 —— 这里命中的只是兜底。
-      // ★ 改名不动配置：项名是导入时取的名字，跟磁盘上的文件名从此各走各的，不影响启动。
       let dropped = 0;
       if (removed.length) {
         const gone = new Set(removed.map(n => path.join(sdir, n).toLowerCase()));
@@ -1880,15 +2068,15 @@ function registerIpc() {
           dropped += (g.items || []).length - keep.length;
           g.items = keep;
         }
-        if (dropped) {
-          store.save(cfg);
-          buildTray();
-          try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
-        }
       }
-      return { ok: true, removed, renamed, failed, backup, dropped };
+      if (dropped || renamedItems) {
+        store.save(cfg);
+        buildTray();
+        try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+      }
+      return { ok: true, removed, renamed, renamedItems, failed, backup, dropped };
     } catch (e) {
-      return { ok: false, msg: e.message, removed: [], renamed: [], failed: [], dropped: 0 };
+      return { ok: false, msg: e.message, removed: [], renamed: [], renamedItems: 0, failed: [], dropped: 0 };
     }
   });
 
@@ -2543,7 +2731,9 @@ if (!app.requestSingleInstanceLock()) {
       const o = store.ensureGroupOrder(c);
       const n = store.localizeToolNames(c);
       const u = store.normalizeUrlItems(c);
-      if (r.changed || m.changed || f.changed || o.changed || n.changed || u.changed) {
+      // ⑦「桌面收纳」从"装项的组"改成"镜像视图"：历史项按分类归位（v2.0.33）
+      const sv = store.migrateStashGroup(c, classifyRules);
+      if (r.changed || m.changed || f.changed || o.changed || n.changed || u.changed || sv.changed) {
         store.save(c);
         if (r.added || r.moved) console.log('[migrate] 网站顺序已修正：' + r.note);
         else if (r.note) console.log('[migrate] ' + r.note);
@@ -2552,6 +2742,7 @@ if (!app.requestSingleInstanceLock()) {
         if (o.note) console.log('[migrate] 分组顺序：' + o.note);
         if (n.note) console.log('[migrate] 工具改名：' + n.note);
         if (u.note) console.log('[migrate] 网址项修正：' + u.note);
+        if (sv.note) console.log('[migrate] 收纳视图：' + sv.note);
       }
     } catch (e) {
       console.warn('[migrate] 迁移失败：', e.message);
@@ -2625,6 +2816,17 @@ if (!app.requestSingleInstanceLock()) {
 
     // 桌面新增图标自动同步：按设置启动监控（默认关）。探针必须离线可重复，跳过。
     if (cfg.settings.desktopWatch && !ANY_PROBE) startDesktopWatch();
+
+    /* 启动自动对账（v2.0.33，默认开）：把「磁盘上有、启动器不认识」的补进去。
+       ★ 不跟 desktopWatch 绑：轮询只看得见"变化"，而"程序关着时放进收纳文件夹的"
+         「旧版本搬了文件却没写进配置的」恰恰没有变化可看，只有对账能发现。
+       ★ 延后 2.5s 跑：不跟首屏抢 IO（一百多个 .lnk 要批量解析）。
+       ★ 探针一律跳过（探针必须离线、可重复、不改真实配置）。 */
+    if (cfg.settings.stashAutoSync !== false && !ANY_PROBE) {
+      setTimeout(() => {
+        autoReconcile().catch(e => console.warn('[sync] 启动对账异常：', e.message));
+      }, 2500);
+    }
 
     // 上次更新的收尾（更新成功/失败/已下好没重启）—— 纯本地读盘，不发请求
     svc.boot();

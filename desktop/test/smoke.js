@@ -1552,8 +1552,8 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     'btnReextractIcons', 'btnRestoreDefaults', 'btnPruneInvalid'];
   const lost = needIds.filter(id => !new RegExp(`id="${id}"`).test(htmlSrc));
   ok(lost.length === 0, '分区化之后所有控件 id 都还在（界面按 id 取值，不按 DOM 位置）', lost.join(',') || 'ok');
-  ok((htmlSrc.match(/<label class="trow">/g) || []).length === 10,
-    '10 个开关都是整行 <label>（热键/自启/发送到/悬停/动画/智能分类/桌面同步/同步所有文件/新图标收进收纳/自动更新，点文字也能切，读屏能拿到名字）');
+  ok((htmlSrc.match(/<label class="trow">/g) || []).length === 11,
+    '11 个开关都是整行 <label>（热键/自启/发送到/悬停/动画/智能分类/桌面同步/同步所有文件/新图标收进收纳/启动自动对账/自动更新，点文字也能切，读屏能拿到名字）');
 
   // 折叠逻辑只有一份实现：写 localStorage、切 class、同步 aria
   ok(/const SET_SEC_KEY = ['"]ql\.settings\.secs['"]/.test(appSrc)
@@ -1772,7 +1772,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     ok(/async function moveItemsTo\(gid, ids, opts\)/.test(appSrcG), '有 moveItemsTo（移动的唯一实现）');
     ok(/await moveItemsTo\(gid, pairs\.map\(p => p\.i\.id\)\)/.test(appSrcG),
       '★ 浮动栏的「移动分组」复用它，不是各写一份');
-    ok(/const moving = found\.filter\(p => p\.g\.id !== gid\)/.test(appSrcG),
+    ok(/const moving = allowed\.filter\(p => p\.g\.id !== gid\)/.test(appSrcG),
       '★ 已经在目标分组里的排除掉（否则先摘后加会把它自己摘没）');
 
     /* ---- v1.5.4：普通模式（非编辑）也能拖到左侧分组 ---- */
@@ -3998,32 +3998,41 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
 
       // 空的「桌面收纳」不占侧栏位置；有内容时画在「收藏」下面（跟目录式视图排一起、带图标）
       const navSrcS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
-      ok(/const stash = state\.config\.groups\.find\(g => g\.id === 'stash'\)[\s\S]{0,300}stash\.items\.length/.test(navSrcS)
-        && /navRow\('stash', '🗃️', '桌面收纳', stash\.items\.length\)/.test(navSrcS),
-        '★★ 空的「桌面收纳」不画到侧栏；有内容时作为固定行画在「收藏」下面、带 🗃️ 图标');
+      ok(/const stashView = stashPairs\(\);[\s\S]{0,120}if \(stashView\.length\) \{[\s\S]{0,120}navRow\('stash', '🗃️', '桌面收纳', stashView\.length\)/.test(navSrcS),
+        '★★ 空的「桌面收纳」不画到侧栏；有内容时作为固定行画在「收藏」下面、带 🗃️ 图标（计数来自视图成员）');
+      ok(/function stashPairs\(\)[\s\S]{0,400}stashIds/.test(navSrcS)
+        && /function isStashSourced\(id\)/.test(navSrcS),
+        '★★ v2.0.33：「桌面收纳」= 按 stashIds 跨组收集的**镜像视图**（同一份数据两个入口，不复制项）');
       ok(/if \(g\.id === 'stash'\) return;/.test(navSrcS),
         '★ 桌面收纳在固定位画过了，分组循环里跳过它（别画两遍）');
-      ok(/cur\.id === 'stash' && !cur\.items\.length\)\) state\.active = 'all'/.test(navSrcS),
-        '★ 正在看收纳组时它被搬空（还原）→ 自动回到「全部」，不会停在一个已消失的分组上');
+      ok(/if \(state\.active === 'stash'\) \{[\s\S]{0,120}if \(!stashPairs\(\)\.length\) state\.active = 'all'/.test(navSrcS),
+        '★ 正在看收纳视图时它被搬空（还原）→ 自动回到「全部」，不会停在一个已消失的分组上');
 
-      // —— v2.0.27/v2.0.28：删除语义按视图/分组区分 ——
+      // —— v2.0.27/v2.0.28：删除语义按视图/分组区分 ——（v2.0.33 改按"来源"判断）
       const appSrcD = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
       ok(/if \(state\.active === 'recent'\) \{[\s\S]{0,400}f\.i\.lastUsed = 0/.test(appSrcD),
         '★★ 「最近使用」里删除 = 只清 lastUsed（最近记录），图标本身留在原分组');
-      ok(/f\.g\.id === 'stash'\) \{[\s\S]{0,300}请用「还原」/.test(appSrcD),
-        '★★ 桌面收纳组的项在 deleteItem 里兜底拒绝删除，引导走「还原」');
-      ok(/const delBtn = \(groupId === 'stash' && !inRecent\)[\s\S]{0,300}data-act="del"/.test(appSrcD),
-        '★★ 桌面收纳组普通视图不给删除按钮；「最近使用」里例外（删除=清记录，得给）');
+      ok(/if \(isStashSourced\(f\.i\.id\) \|\| f\.g\.id === 'stash'\) \{[\s\S]{0,300}「还原」/.test(appSrcD),
+        '★★ 收纳来源的项在 deleteItem 里兜底拒绝删除，引导走「还原」');
+      ok(/const stashOwned = isStashSourced\(item\.id\) \|\| isStashView\(\)[\s\S]{0,200}data-act="del"/.test(appSrcD),
+        '★★ 收纳来源的项不给删除按钮（不管停在收纳视图还是它自己的分类组）；「最近使用」里例外');
       ok(/const inRecent = state\.active === 'recent'/.test(appSrcD)
         && /title="\$\{inRecent \? '从最近使用移除' : '删除'\}"/.test(appSrcD),
         '★ 「最近使用」里删除按钮的悬停提示改成「从最近使用移除」');
       ok(/navBtn\.dataset\.nav === 'stash'\) return blankMenu\(\)/.test(appSrcD),
         '★★ 「桌面收纳」右键走空白菜单（跟全部/最近/收藏一样），不出现「删除分组」');
-      ok(/API\.cardMenu\(Object\.assign\(\{\}, f\.i, \{ groupId: f\.g\.id, inRecent: state\.active === 'recent' \}\)\)/.test(appSrcD),
-        '★★ 卡片右键把「是否在最近使用」带进菜单（菜单据此给「从最近使用移除」）');
+      ok(/inStash: isStashSourced\(f\.i\.id\) \|\| isStashView\(\)/.test(appSrcD)
+        && /const inStash = !!\(item && \(item\.inStash \|\| item\.groupId === 'stash'\)\)/.test(
+          fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'menus.js'), 'utf8')),
+        '★★ 卡片右键把「是否来自收纳」带进菜单，菜单据此不给「删除」');
+      ok(/const blocked = found\.filter\(p => isStashSourced\(p\.i\.id\)\)/.test(appSrcD),
+        '★★ 收纳来源的项不许移动（改动归属会让镜像与实际收的东西对不上）');
+      ok(/const pairs = all\.filter\(p => !isStashSourced\(p\.i\.id\)\)/.test(appSrcD)
+        && /isStashSourced\(f\.i\.id\)[\s\S]{0,120}不能删/.test(appSrcD),
+        '★★ 批量删除与拖到垃圾桶也拦（三个口子都要堵，别只堵右键）');
       ok(/const ownerOf = new Map\(\)[\s\S]{0,300}ownerOf\.set\(i\.id, g\.id\)/.test(appSrcD)
         && /ownerOf\.get\(i\.id\)/.test(appSrcD),
-        '★ 卡片按「真实所属分组」决定是否给删除按钮（跟视图无关，最近使用里也能认出收纳组）');
+        '★ 卡片仍按「真实所属分组」渲染（视图里也要知道它其实是游戏/软件的项）');
       ok(!/g\.id === 'stash' \|\| g\.id === 'apps'/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8')),
         '★ buildGroups 不再"单独放行空 stash"（它已经不是默认组了，改为首次收纳时按需创建）');
     }
@@ -4264,8 +4273,11 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(store.defaultConfig().settings.desktopStashNew === false,
         '★ 「新图标直接收进收纳」默认关（文件从桌面消失必须用户主动要）');
       // ★ v2.0.25：公共桌面也能搬（ACL 给了 Delete，只是不能新建）→ 不再分 movable/readonly
-      ok(/if \(stashNew && pass\.length\) \{[\s\S]{0,500}stashTasks\(cfg, pass\.map\(x => \(\{ dir: x\.dir, name: x\.name \}\)\)/.test(mainSrcC),
-        '★ 桌面同步 tick 里：开了这个开关就走 stashTasks（两个桌面的项一起搬进收纳 + 收进分组）');
+      // ★ v2.0.33：tick 里收纳目录的条目也混进来了，桌面那几条改叫 passDesk ——
+      //   要是还拿整份 pass 去 stashTasks，就会把**本来就在收纳目录里**的文件再"搬"一次。
+      ok(/if \(stashNew && passDesk\.length\) \{[\s\S]{0,500}stashTasks\(cfg, passDesk\.map\(x => \(\{ dir: x\.dir, name: x\.name \}\)\)/.test(mainSrcC)
+        && !/stashTasks\(cfg, pass\.map/.test(mainSrcC),
+        '★ 桌面同步 tick 里：开了这个开关就走 stashTasks（两个桌面的项一起搬进收纳 + 收进分组；★ 只搬桌面那半，收纳目录的不搬）');
       ok(!/stashInto\(/.test(mainSrcC) && !/movable\.length/.test(mainSrcC),
         '★★ 旧的 stashInto（只搬用户桌面）与 movable/readonly 分流已彻底删掉 —— 留着就会「公共桌面的图标永远搬不走」');
       ok(/function stashTargets\(\)[\s\S]{0,400}userDesktopDir\(\), sharedDesktopDir\(\)/.test(mainSrcC),
@@ -4289,7 +4301,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(/\$\{r\.sharedCount\} 项（也能一起收）/.test(appSrcS),
         '界面文案说清「公共桌面这几项也能一起收」（不是"搬不动"）');
       const watchAt = mainSrcC.indexOf('async function desktopWatchTick');
-      const watchSrc = mainSrcC.slice(watchAt, watchAt + 2000);
+      const watchSrc = mainSrcC.slice(watchAt, watchAt + 3000);
       ok(watchSrc.indexOf('desktopStashNew') < watchSrc.indexOf('importer.buildItems'),
         '★ 判断排在原「只导入不搬」分支之前（否则文件已经被导入、桌面还留着）');
       ok(/desktopStashNew: \$\('#sDesktopStashNew'\)\.checked/.test(appSrcS)
@@ -4965,6 +4977,173 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '★ 有背景时侧栏与卡片加 backdrop-filter 毛玻璃（透出一部分背景图）');
     ok(/body\.has-bg \.nav-new/.test(cssBg) && /color-mix\(in srgb, var\(--panel\)/.test(cssBg),
       '★ 侧栏/卡片/新建分组用半透明 --panel（color-mix）保证文字可读');
+  }
+
+  /* ==================================================================
+     v2.0.33：「桌面收纳」从"装项的组"改成**镜像视图** + 启动自动对账
+    用户报的三件事，根子都在这里：
+       ① 新游戏被收进「桌面收纳」了，可游戏分组里没有它（分类被 groupId 短路）
+       ② 整理收纳目录把文件改名了，界面上的名字还是带 (3) 的（配置没跟着改）
+       ③ 收纳文件夹 210 个、收纳里只显示 104 个（stashIds 漏记 + 只看得见"变化"）
+     ================================================================== */
+  section('v2.0.33 桌面收纳 = 镜像视图 + 启动自动对账');
+  {
+    const mainR = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const appR = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+    const htmlR = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    const preR = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+    const storeR = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'store.js'), 'utf8');
+    const syncR = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'stashsync.js'), 'utf8');
+    const menusR = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'menus.js'), 'utf8');
+    const classifyR = require('../src/lib/classify');
+    const stashsyncR = require('../src/lib/stashsync');
+
+    // ① 收纳来的项要**按分类归组**：以前 importStashed 传 groupId:'stash'，
+    //    finalizeImport 的 `smartClassify && !groupId` 直接短路 → 游戏永远不进「游戏」组
+    ok(/async function finalizeImport\(cfg, r, \{ groupId = null, emit = null, smart: forceSmart = null \}/.test(mainR)
+      && /const smart = forceSmart === null \? \(cfg\.settings\.smartClassify !== false && !groupId\) : !!forceSmart;/.test(mainR),
+      '★★ finalizeImport 支持强制 smart（收纳项也要分类，不受「智能分类」总开关与 groupId 影响）');
+    ok(/async function importStashed[\s\S]{0,1400}smart: true/.test(mainR) && !/groupId: 'stash'/.test(mainR),
+      '★★ importStashed 不再把项塞进 stash 组，而是 smart:true 走分类（同一份数据两个入口）');
+
+    // ② 存量迁移：收纳组里的项按分类归位，组变空壳，stashIds 补全，只跑一次
+    const mkStashCfg = () => ({
+      settings: {},
+      groups: [
+        {
+          id: 'stash', name: '桌面收纳', icon: '🗃️', items: [
+            store.newItem('星布谷地', '🎮', 'app', 'G:\\Program Files\\miHoYo Launcher\\launcher.exe'),
+            store.newItem('记事', '📄', 'file', 'C:\\Users\\T\\桌面收纳\\记事.txt'),
+            store.newItem('某个工具', '🧰', 'app', 'C:\\Users\\T\\桌面收纳\\tool.exe'),
+          ],
+        },
+        { id: 'dev', name: '开发', icon: '💻', items: [] },
+      ],
+    });
+    const sc = mkStashCfg();
+    const sv = store.migrateStashGroup(sc, classifyR.builtinRules());
+    const stashG = sc.groups.find(g => g.id === 'stash');
+    ok(sv.changed === true && sv.moved === 3 && stashG.items.length === 0,
+      `★ 迁移把 ${sv.moved} 个收纳项挪走、原组清空（实际 moved=${sv.moved} 剩 ${stashG.items.length}）`);
+    ok(sc.groups.some(g => g.name === '游戏' && g.items.some(i => i.name === '星布谷地')),
+      '★★ 米哈游启动器（miHoYo Launcher）归「游戏」—— 星布谷地这类要真的进游戏分组');
+    ok(sc.groups.some(g => g.name === '文本文档' && g.items.some(i => i.name === '记事')),
+      '.txt → 「文本文档」（按扩展名的硬规则）');
+    ok(sc.groups.some(g => g.name === '软件' && g.items.some(i => i.name === '某个工具')),
+      '普通 .exe → 「软件」（拿不准就落桶，不猜）');
+    ok(sc.settings.stashIds.length === 3, '★ 迁移同时补记 stashIds（否则镜像视图里看不到它们）');
+    ok(store.migrateStashGroup(sc, classifyR.builtinRules()).changed === false,
+      '★ 只跑一次（stashViewRev 开关，幂等）');
+    ok(/const STASH_VIEW_REV = 1;/.test(storeR) && /stashViewRev/.test(storeR),
+      '迁移版本号在 store.js 里唯一定义');
+    ok(/const sv = store\.migrateStashGroup\(c, classifyRules\);/.test(mainR)
+      && /sv\.changed/.test(mainR) && /收纳视图/.test(mainR),
+      '主进程启动迁移链里接上了「收纳视图」这一步（并打日志）');
+
+    // ③ 镜像视图：成员由 stashIds 跨组收集，不是那个组的 items
+    ok(/function stashPairs\(\)/.test(appR)
+      && /settings\) \|\| \{\}\)\.stashIds/.test(appR)
+      && /for \(const g of state\.config\.groups\)[\s\S]{0,200}ids\.has\(i\.id\)/.test(appR),
+      '★★ 镜像视图成员 = stashIds 里记着的项（跨所有分组收集）');
+    ok(/if \(state\.active === 'stash'\) \{[\s\S]{0,200}return \[\{ id: '_stash'/.test(appR),
+      '★ 切到「桌面收纳」时主区成员来自 stashPairs()，不是 group.items');
+    ok(/const stashView = stashPairs\(\);[\s\S]{0,120}navRow\('stash', '🗃️', '桌面收纳', stashView\.length\)/.test(appR)
+      && /if \(g\.id === 'stash'\) return;/.test(appR),
+      '★ 侧栏计数看视图成员；那个空壳分组不再画第二遍');
+    ok(/state\.active === 'all'\) \{[\s\S]{0,300}filter\(g => !\(g\.id === 'stash' && !\(g\.items \|\| \[\]\)\.length\)\)/.test(appR),
+      '★ 「全部」里排掉空的 stash 组（否则多一个空 section，和侧栏不一致）');
+    ok(/v === 'all' \|\| v === 'recent' \|\| v === 'fav' \|\| v === 'stash'/.test(appR),
+      'isViewId 放行 stash（否则「记住上次打开的分组」回落到全部）');
+    ok(/收纳文件夹里还没有东西/.test(appR), '桌面收纳视图有自己的空态文案（不是通用的"这里还没有内容"）');
+
+    // ④ 视图内不许删 / 不许移（原件在收纳文件夹里，删项就是丢了入口）
+    ok(/function deleteItem\([\s\S]{0,1800}if \(isStashSourced\(f\.i\.id\) \|\| f\.g\.id === 'stash'\)/.test(appR),
+      '★★ 删除被拦：来自收纳的项不给删（文案指路"去收纳文件夹里动"）');
+    ok(/function trashItem\([\s\S]{0,700}isStashSourced\(f\.i\.id\)/.test(appR),
+      '★★ 拖到回收站也被拦（同一个理由）');
+    ok(/const pairs = all\.filter\(p => !isStashSourced\(p\.i\.id\)\);/.test(appR),
+      '★ 批量删除只删非收纳来源的（并提示跳过了几项）');
+    ok(/const blocked = found\.filter\(p => isStashSourced\(p\.i\.id\)\);/.test(appR)
+      && /const allowed = found\.filter\(p => !isStashSourced\(p\.i\.id\)\);/.test(appR),
+      '★★ 移到分组被拦：收纳来源的项不许改归属（改了也还是镜像成员，纯添乱）');
+    ok(/const stashOwned = isStashSourced\(item\.id\) \|\| isStashView\(\);/.test(appR)
+      && /const delBtn = \(stashOwned && !inRecent\)/.test(appR),
+      '★ 卡片上直接不给删除按钮（不是"点了才说不行"）');
+    ok(/const inStash = !!\(item && \(item\.inStash \|\| item\.groupId === 'stash'\)\);/.test(menusR)
+      && /if \(!\(inStash && !inRecent\)\) \{/.test(menusR),
+      '★ 右键菜单也去掉「删除」（`inRecent` 例外：从最近使用移除只是摘标记）');
+
+    // ⑤ 改名要同步配置里的项名（v2.0.32 只改了文件，界面还显示 (3)）
+    ok(new RegExp('const oldStem = stemOf\\(r\\.from\\);[\\s\\S]{0,40}const newStem = stemOf\\(r\\.to\\);').test(mainR)
+      && /if \(String\(it\.name\) !== oldStem\) continue;/.test(mainR)
+      && /it\.name = newStem;[\s\S]{0,40}renamedItems\+\+;/.test(mainR),
+      '★★ 整理收纳目录的「改名」要同步启动项名字（只改 owned.has(it.id) 的那几条）');
+    ok(/return \{ ok: true, removed, renamed, renamedItems, failed, backup, dropped \}/.test(mainR)
+      && /同步启动器名字/.test(appR),
+      '★ 结果里带 renamedItems，界面提示"同步启动器名字 N 条"');
+
+    // ⑥ 补记 stashIds（镜像视图的另一半：配置认得、但没记 id）
+    {
+      const groups = [{ id: 'g', name: '软件', items: [{ id: 'i1', name: 'A', type: 'app', path: 'C:\\A\\a.exe' }] }];
+      const deps = { resolveLnk: () => ({ target: 'C:\\A\\a.exe', args: '' }) };
+      const u1 = stashsyncR.findUnlinked(['C:\\st\\A.lnk'], groups, [], deps);
+      ok(u1.length === 1 && u1[0].id === 'i1',
+        '★★ findUnlinked 找出「收纳夹里有、配置也认得、但 stashIds 没记」的项');
+      const u2 = stashsyncR.findUnlinked(['C:\\st\\A.lnk'], groups, ['i1'], deps);
+      ok(u2.length === 0, '★ 已记过的不会重复算（幂等）');
+      const u3 = stashsyncR.findUnlinked(['C:\\st\\B.lnk'], groups, [], { resolveLnk: () => null });
+      ok(u3.length === 0, '★ 配置不认识的归 findMissing 管，这里不掺和（两个口径不重叠）');
+      ok(/unlinkedCount/.test(mainR) && /stashsync\.findUnlinked\(/.test(mainR),
+        '对账结果里带 unlinkedCount / unlinked');
+      ok(/module\.exports = \{ findMissing, shapeOf, keyOf, typeOf, findUnlinked \}/.test(syncR),
+        'findUnlinked 已导出（供主进程与测试共用）');
+    }
+
+    // ⑦ 启动自动对账
+    ok(/async function autoReconcile\(\)/.test(mainR)
+      && /scanUnrecognized\(\{ full: true \}\)/.test(mainR),
+      '★ 自动对账复用同一份 scanUnrecognized（不另写一套规则），并要**全量**结果');
+    ok(/missing: full \? missing : missing\.slice\(0, CAP\)/.test(mainR),
+      '★★ 对账要一个不漏（截断 500 会让第 501 个以后永远补不上，每次启动都重算"缺"）');
+    ok(/importStashed\(cfg, fromStash, null, \{ recordIds: true \}\)/.test(mainR)
+      && /importStashed\(cfg, fromDesk, null, \{ recordIds: false \}\)/.test(mainR),
+      '★★ 收纳目录来的记 stashIds；桌面/公共桌面来的不记（文件没搬过，记了会被「还原」误删）');
+    ok(/writeConfigBackup\(cfg, 'autosync'\)/.test(mainR)
+      && /备份没写成，已放弃启动对账/.test(mainR),
+      '★ 写盘前先备份；备份失败就整批放弃（与清理无效项 / 一键整理同一套规矩）');
+    ok(/cfg\.settings\.stashAutoSync !== false && !ANY_PROBE/.test(mainR),
+      '★ 启动对账默认开、任何探针一律跳过（探针必须离线可重复、不改真实配置）');
+    ok(/ql:autosync/.test(preR) && /API\.on\('ql:autosync'/.test(appR)
+      && /只补了索引，文件一个都没动/.test(appR),
+      '★ 补完之后给一句说明（"只补了索引、文件没动"），事件在 preload 白名单里');
+    ok(/stashAutoSync: true/.test(storeR), '设置默认值 stashAutoSync = true');
+    ok(/id="sStashAutoSync"/.test(htmlR)
+      && (appR.match(/stashAutoSync: \$\('#sStashAutoSync'\)\.checked/g) || []).length >= 2
+      && /\$\('#sStashAutoSync'\)\.checked = s\.stashAutoSync !== false/.test(appR),
+      '★ 设置里能关（读 / 写 / 回填三处都接上）');
+
+    // ⑧ 轮询也要看收纳目录（手动拖进去的、运行期也要被发现）
+    ok(/function watchDirsOf\(cfg\)/.test(mainR)
+      && /add\(sdir, 'stash'\)/.test(mainR)
+      && /for \(const d of desktopWatchDirs\(\)\)/.test(mainR),
+      '★★ 监控目录 = 桌面两处 + 收纳目录（QL_DESKTOP_DIR 覆盖仍只由 desktopWatchDirs 一处算）');
+    ok(/x\.where === 'stash'\s*\n\s*\? stash\.shouldStash\(x\.name\)/.test(mainR)
+      && /desktopwatch\.shouldSync\(x\.name, \{ all, stash: stashNew, isDir: x\.isDir \}\)/.test(mainR),
+      '★★ 按目录分规则：收纳目录走 shouldStash（全格式含文件夹），桌面走 shouldSync');
+    ok(/fromStash\.length[\s\S]{0,400}importStashed\(cfg, paths, null, \{ recordIds: true \}\)/.test(mainR),
+      '★ 轮询发现收纳目录新增 → 只补索引并记 stashIds（文件本来就在那儿，不搬）');
+    ok(/const passDesk = pass\.filter\(x => x\.where !== 'stash'\)/.test(mainR),
+      '★★ 桌面那两条路只用 passDesk —— 拿整份 pass 去 stashTasks 会把收纳目录里的文件再"搬"一次');
+
+    // ⑨ 米哈游系归「游戏」（内置表与云端表必须一字不差，深度比对在上一节）
+    const clsMain = classifyR.builtinRules();
+    const gameRule = (clsMain.rules || []).find(r => r.group === '游戏');
+    ok(!!gameRule && gameRule.match.includes('mihoyo') && gameRule.match.includes('hoyoplay'),
+      '★ 「游戏」关键词表加上 mihoyo / hoyoverse / hoyoplay（星布谷地这类米哈游启动器快捷方式）');
+    const hit = classifyR.classifyItem({ name: '星布谷地', type: 'app', path: 'G:\\Program Files\\miHoYo Launcher\\launcher.exe' }, clsMain);
+    ok(!!hit && hit.name === '游戏', `米哈游启动器 → 「游戏」（实际 ${(hit && hit.name) || 'null'}）`);
+    const hit2 = classifyR.classifyItem({ name: 'x', type: 'app', path: 'D:\\MyTools\\note.exe' }, clsMain);
+    ok(!!hit2 && hit2.name === '软件', '不相关的 .exe 仍落「软件」（没被新关键词误伤）');
   }
 
   section('结果');

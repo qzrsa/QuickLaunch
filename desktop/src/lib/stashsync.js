@@ -113,4 +113,43 @@ function findMissing(entries, groups, deps = {}) {
   return { missing, total: (entries || []).length, inApp: (entries || []).length - missing.length };
 }
 
-module.exports = { findMissing, shapeOf, keyOf, typeOf };
+/**
+ * 找出「收纳目录里有、启动器**也认识**，但没记进 `settings.stashIds`」的那些项。
+ *
+ * ★★ v2.0.33 为什么必须补这一步：本机真机实测收纳目录 **210** 个条目，配置全认得
+ *   （未识别 = 0），但 `stashIds` 只覆盖 103 个 —— 于是「桌面收纳」这个镜像视图
+ *   只显示 104 张卡片。"文件夹里有 210 个、收纳里只有 104 个"就是这么来的。
+ *
+ * 为什么会有这种"认得出却没记"：`stashIds` 只在**走收纳那条路**时才记。
+ * 但同一份文件既可能被「扫描本机软件」/「桌面同步」先导进来（项在配置里、id 没记），
+ * 也可能是更早的版本搬进来却没写库。对启动器来说它是同一个程序 —— 补齐即可。
+ *
+ * ★ 只算身份、不动任何东西。身份口径与 `findMissing` 完全一致（同一套 `shapeOf`/`keyOf`）。
+ *
+ * @param {string[]} entries 收纳目录下的完整路径
+ * @param {object[]} groups  配置里的 groups
+ * @param {string[]} ids     现有 `settings.stashIds`
+ * @param {object}   deps    见 shapeOf
+ * @returns {{src:string,id:string,name:string,type:string,path:string}[]}
+ */
+function findUnlinked(entries, groups, ids, deps = {}) {
+  const owned = new Set((ids || []).map(String));
+  const have = new Map();
+  for (const g of groups || []) {
+    for (const it of (g && g.items) || []) {
+      if (!it || !it.id) continue;
+      have.set(keyOf(it.type, it.path), it);
+    }
+  }
+
+  const out = [];
+  for (const full of entries || []) {
+    const s = shapeOf(full, deps);
+    const it = have.get(keyOf(s.type, s.path));
+    if (!it || owned.has(String(it.id))) continue;
+    out.push({ src: full, id: it.id, name: it.name, type: s.type, path: s.path });
+  }
+  return out;
+}
+
+module.exports = { findMissing, shapeOf, keyOf, typeOf, findUnlinked };

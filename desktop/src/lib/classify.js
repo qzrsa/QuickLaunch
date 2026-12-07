@@ -26,7 +26,7 @@ const path = require('path');
    ★ 泛化特征词（v1.8.0）：一个词覆盖一类，而不是逐个精确项目名 ——
      downloader→下载、ocr→办公、office→办公套件、mpc/mpv/ffmpeg→媒体、blender→设计 等。 */
 const BUILTIN_RULES = [
-  { group: '游戏', icon: '🎮', match: ['\\steam\\', 'steamapps', 'epic games', 'epicgames', 'wegame', 'ubisoft', 'riot games', 'battlenet', 'gog galaxy', 'origin games', '\\games\\', '\\game\\', 'rockstar', 'heroic', 'overwolf', 'heybox', '小黑盒', 'ldplayer', 'leidian', 'dnplayer', 'fevergames', 'matonline', '\\uu\\'] },
+  { group: '游戏', icon: '🎮', match: ['\\steam\\', 'steamapps', 'epic games', 'epicgames', 'wegame', 'ubisoft', 'riot games', 'battlenet', 'gog galaxy', 'origin games', '\\games\\', '\\game\\', 'rockstar', 'heroic', 'overwolf', 'heybox', '小黑盒', 'ldplayer', 'leidian', 'dnplayer', 'fevergames', 'matonline', '\\uu\\', 'mihoyo', 'hoyoverse', 'hoyoplay'] },
   { group: '设计', icon: '🎨', match: ['adobe', 'autodesk', 'corel', 'affinity', 'blender', 'figma', 'sketchup', 'canva', 'krita', 'gimp'] },
   { group: '办公', icon: '📝', match: ['office', 'wps', 'libreoffice', 'kingsoft', 'onenote', 'notion', 'typora', 'ocr', 'joplin', 'obsidian'] },
   { group: '开发', icon: '💻', match: ['nodejs', 'python.exe', '易语言', '\\python', 'python3', '\\git\\', 'visual studio', 'vs code', 'jetbrains', 'android studio', 'goland', 'pycharm', 'intellij', 'eclipse', '\\mingw', '\\go\\', '\\rust\\', '\\java\\', 'sublime text', '\\vim\\', 'neovim', '\\npm\\', 'poetry', 'hexo', 'rustscan', 'workbuddy', '按键精灵', 'quickmacro', 'githubdesktop', 'github desktop', 'cmake', 'xterminal', 'windows kits', 'anaconda', '\\conda', 'postman', 'navicat', 'dbeaver', 'docker'] },

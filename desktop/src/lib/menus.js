@@ -35,8 +35,11 @@ function cardMenuTemplate(item) {
   //   统一走「还原」。groupId 由渲染层 `Object.assign({}, f.i, { groupId: f.g.id })` 带进来。
   // ★★ v2.0.28：在「最近使用」里删除 = 只清这条记录（图标留在原分组），所以哪怕是收纳组的项，
   //   右键也得给「从最近使用移除」（inRecent 由渲染层带进来），否则用户清不掉这类记录。
+  // ★★ v2.0.33：收纳项的真实归属已是分类组（groupId 不再等于 'stash'），
+  //   所以渲染层额外带 `inStash`（来源=收纳 / 正停在收纳视图），两者任一命中都不给删除。
   const inRecent = !!(item && item.inRecent);
-  if (!((item && item.groupId) === 'stash' && !inRecent)) {
+  const inStash = !!(item && (item.inStash || item.groupId === 'stash'));
+  if (!(inStash && !inRecent)) {
     tpl.push({ type: 'separator' });
     tpl.push({ label: inRecent ? '从最近使用移除' : '删除', click: () => 'del' });
   }

@@ -215,6 +215,11 @@ function defaultConfig() {
       // 桌面收纳目录：把桌面图标整批挪到哪儿。空 = 主目录下的「桌面收纳」（首次收纳时算出来存进来）。
       // ★ 不放程序目录：卸载安装版会连 data\ 一起删，桌面图标就真丢了。
       stashDir: '',
+      // 启动时自动对账（v2.0.33，默认开）：拿桌面两处 + 收纳目录的**磁盘现状**跟配置比一遍，
+      //   把「文件在、启动器不认识」的补进去 —— **只补索引，不动文件**。
+      //   为什么需要：轮询只看得见"变化"，程序关着时放进收纳目录的、
+      //   或旧版本"搬了文件却没写进配置"的那些，基线里本来就有，永远算不出新增。
+      stashAutoSync: true,
     },
     groups: buildGroups(),
   };
@@ -753,10 +758,58 @@ function normalizeUrlItems(cfg) {
   return out;
 }
 
+const STASH_VIEW_REV = 1;
+
+/**
+ * 把「桌面收纳」组里的历史项按分类归位（v2.0.33）。
+ *
+ * 由来（用户明确的设计意图）：
+ *   「桌面收纳」应该是**桌面图标的镜像**（桌面上的东西都同步进来），
+ *   而分类是另一回事 —— 一个从桌面收进来的游戏，应该同时出现在「游戏」组。
+ *   所以收纳项不再常驻 stash 组，而是按 `classify` 落到各自的分组；
+ *   `settings.stashIds` 记着「来源 = 收纳」，界面据此把「桌面收纳」渲染成**视图**
+ *   （同一份数据、两个入口，跟「最近使用」「收藏」一个机制）。
+ *
+ * ★ 只跑一次（`stashViewRev`）：之后收纳进来的项在 `importStashed` 里就直接分类了。
+ * ★ 不删任何项、不动文件：搬的只是配置里的归属。找不到分类的落「拖入的快捷方式」兜底。
+ */
+function migrateStashGroup(cfg, rules) {
+  const out = { changed: false, moved: 0, note: '' };
+  if (!cfg || typeof cfg !== 'object') return out;
+  if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
+  if (Number(cfg.settings.stashViewRev || 0) >= STASH_VIEW_REV) return out;
+  cfg.settings.stashViewRev = STASH_VIEW_REV;
+
+  const g = (cfg.groups || []).find(x => x && x.id === 'stash');
+  if (!g) return out;
+  const items = (g.items || []).slice();
+  if (!items.length) return out;
+
+  const ids = new Set(Array.isArray(cfg.settings.stashIds) ? cfg.settings.stashIds : []);
+  const use = rules || classify.builtinRules();
+
+  for (const it of items) {
+    if (!it || !it.id) continue;
+    ids.add(it.id);   // 来源标记：界面靠它把「桌面收纳」渲染成视图
+    const c = classify.classifyItem(it, use);
+    const dst = c ? ensureGroupByName(cfg, c.name, c.icon)
+      : ensureGroup(cfg, 'dropped', '拖入的快捷方式', '📥');
+    if (!dst.items) dst.items = [];
+    dst.items.push(it);
+    out.moved++;
+  }
+  g.items = [];                       // 组本身留着（视图要用它的 id 与名字），只是不再装项
+  cfg.settings.stashIds = [...ids];
+  out.changed = out.moved > 0;
+  if (out.moved) out.note = `${out.moved} 个收纳项按分类归位，「桌面收纳」改为镜像视图`;
+  return out;
+}
+
 module.exports = {
   init, load, save, annotate, defaultConfig, buildGroups, ensureGroup, ensureGroupByName, restoreDefaults,
   ensureWebOrder, migrateGroups, migrateFilesGroup, ensureGroupOrder, localizeToolNames, normalizeUrlItems,
-  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, URL_TYPE_REV, TOP_ORDER,
+  migrateStashGroup,
+  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, URL_TYPE_REV, STASH_VIEW_REV, TOP_ORDER,
   expandEnv, pathExists, itemOk, uid, newItem,
   configDir, configFile, PALETTE,
 };

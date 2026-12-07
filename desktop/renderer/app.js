@@ -304,8 +304,12 @@ function renderNav() {
 
   // 正在看的「桌面收纳」被搬空（还原）→ 回到「全部」，否则主区停在一个侧栏里已经消失的分组
   if (state.active && state.active !== 'all' && state.active !== 'recent' && state.active !== 'fav') {
-    const cur = state.config.groups.find(g => g.id === state.active);
-    if (!cur || (cur.id === 'stash' && !cur.items.length)) state.active = 'all';
+    if (state.active === 'stash') {
+      if (!stashPairs().length) state.active = 'all';
+    } else {
+      const cur = state.config.groups.find(g => g.id === state.active);
+      if (!cur) state.active = 'all';
+    }
   }
 
   rows.push(navRow('all', '🗂️', '全部', total));
@@ -313,10 +317,11 @@ function renderNav() {
   rows.push(navRow('fav', '⭐', '收藏', favItems().length));
 
   // ★ v2.0.27：桌面收纳放到「收藏」下面，跟上面三个目录式视图排在一起、带个图标。
-  //   逻辑不变：有内容（启用收纳）才显示，「还原」搬空后自动消失。
-  const stash = state.config.groups.find(g => g.id === 'stash');
-  if (stash && stash.items.length) {
-    rows.push(navRow('stash', '🗃️', '桌面收纳', stash.items.length));
+  // ★★ v2.0.33：它现在是**镜像视图**（成员来自 stashIds，项真实归属仍是分类组），
+  //   所以计数看视图成员，不看那个组的 items（那组永远是空的）。
+  const stashView = stashPairs();
+  if (stashView.length) {
+    rows.push(navRow('stash', '🗃️', '桌面收纳', stashView.length));
   }
 
   rows.push('<div class="nav-label">分组</div>');
@@ -363,7 +368,7 @@ function reorderGroup(fromId, toId, before) {
 /** 视图 id 是否有效：三个内置视图，或一个真实存在的分组。
  *  分组被删掉后，配置里可能还留着它的 id —— 这里必须兜底。 */
 function isViewId(v) {
-  if (v === 'all' || v === 'recent' || v === 'fav') return true;
+  if (v === 'all' || v === 'recent' || v === 'fav' || v === 'stash') return true;
   return !!(state.config && state.config.groups.some(g => g.id === v));
 }
 
@@ -389,6 +394,31 @@ function startViewFromSettings(s) {
   return isViewId(want) ? want : 'all';
 }
 
+/** 「桌面收纳」的成员 = `settings.stashIds` 里记着的项（它们**真实归属**是各自的分类组）。
+ *  ★ v2.0.33：这一组不再是"装项的组"，而是**桌面图标的镜像视图** ——
+ *    同一份数据两个入口，跟「最近使用」「收藏」一个机制。
+ *    ★ 为什么不能真复制一份：那样删一个、还原一次就要同步两处，必然漏。 */
+function stashPairs() {
+  const ids = new Set(((state.config && state.config.settings) || {}).stashIds || []);
+  const out = [];
+  if (!ids.size) return out;
+  for (const g of state.config.groups) {
+    for (const i of (g.items || [])) if (ids.has(i.id)) out.push({ g, i });
+  }
+  return out;
+}
+
+/** 当前是否停在「桌面收纳」视图。 */
+function isStashView() {
+  return state.active === 'stash';
+}
+
+/** 这一项是不是"从桌面收进来的"（删除/移动都要拦 —— 它对应收纳目录里的原件）。 */
+function isStashSourced(id) {
+  const ids = ((state.config && state.config.settings) || {}).stashIds || [];
+  return ids.indexOf(id) >= 0;
+}
+
 function viewGroups() {
   if (state.active === 'recent') {
     return [{ id: '_recent', name: '最近使用', icon: '🕘', color: PALETTE[7], items: recentItems().map(x => x.i) }];
@@ -396,7 +426,15 @@ function viewGroups() {
   if (state.active === 'fav') {
     return [{ id: '_fav', name: '收藏', icon: '⭐', color: PALETTE[6], items: favItems().map(x => x.i) }];
   }
-  if (state.active === 'all') return state.config.groups;
+  if (state.active === 'stash') {
+    return [{ id: '_stash', name: '桌面收纳', icon: '🗃️', color: PALETTE[5], items: stashPairs().map(x => x.i) }];
+  }
+  if (state.active === 'all') {
+    // ★ v2.0.33：「桌面收纳」那组现在是空壳（项按分类归位了，成员靠 stashIds 算），
+    //   不排掉的话「全部」里会多出一个空 section（侧栏已经跳过它，这里必须一致）。
+    return state.config.groups.filter(g => !(g.id === 'stash' && !(g.items || []).length));
+  }
+
   return state.config.groups.filter(g => g.id === state.active);
 }
 
@@ -466,7 +504,12 @@ function cardHTML(item, color, delay, groupId) {
   // ★★ 例外（v2.0.28）：在「最近使用」视图里，删除 = 只清这条记录（图标留在原分组），
   //   所以哪怕是桌面收纳里的文件/目录，也该有删除按钮，否则用户清不掉这类记录。
   const inRecent = state.active === 'recent';
-  const delBtn = (groupId === 'stash' && !inRecent)
+  // ★★ v2.0.33：只要这一项来自「桌面收纳」（stashIds 里有它），就不给删除按钮 ——
+  //   不管是停在收纳视图里，还是停在它所属的「游戏」「软件」组里。
+  //   它对应收纳文件夹里的**原件**，删启动项只会让文件变孤儿（下次补全又冒出来）。
+  //   要删文件请去文件夹里删（删完「整理收纳目录」会清掉索引），要搬回桌面用「还原」。
+  const stashOwned = isStashSourced(item.id) || isStashView();
+  const delBtn = (stashOwned && !inRecent)
     ? ''
     : `<button class="act del" data-act="del" title="${inRecent ? '从最近使用移除' : '删除'}">🗑</button>`;
   return `<article class="${cls}" tabindex="0" data-id="${esc(item.id)}"
@@ -514,7 +557,8 @@ function render(opts) {
   state.config.groups.forEach(g => (g.items || []).forEach(i => ownerOf.set(i.id, g.id)));
   const sections = groups.map(g => ({
     g, items: sortItems((g.items || []).filter(matches)),
-  })).filter(s => s.items.length || (!state.q && state.active !== 'recent' && state.active !== 'fav'));
+  })).filter(s => s.items.length
+    || (!state.q && state.active !== 'recent' && state.active !== 'fav' && state.active !== 'stash'));
 
   const totalShown = sections.reduce((n, s) => n + s.items.length, 0);
 
@@ -538,6 +582,10 @@ function render(opts) {
       $('#emptyIcon').textContent = '⭐';
       $('#emptyTitle').textContent = '还没有收藏项';
       $('#emptyText').textContent = '把鼠标移到卡片上，点 ☆ 加入收藏。收藏项会出现在托盘右键菜单里。';
+    } else if (state.active === 'stash') {
+      $('#emptyIcon').textContent = '🗃️';
+      $('#emptyTitle').textContent = '收纳文件夹里还没有东西';
+      $('#emptyText').textContent = '在设置 →「收纳…」把桌面图标搬进来后，这里会同步显示。桌面上的东西也会自动收进来（如果开了「新图标直接收进收纳」）。';
     } else {
       $('#emptyIcon').textContent = '🗂️';
       $('#emptyTitle').textContent = '这里还没有内容';
@@ -564,7 +612,7 @@ function render(opts) {
     if (canAdd) html += `<div class="grid">${ADD_CARD}</div>`;
   } else {
     const flat = sections.flatMap(s => s.items.map(i => cardHTML(i, s.g.color || PALETTE[0], Math.min(n++ * 20, 400), ownerOf.get(i.id))));
-    const showAdd = canAdd && state.active !== 'recent' && state.active !== 'fav';
+    const showAdd = canAdd && state.active !== 'recent' && state.active !== 'fav' && state.active !== 'stash';
     // 只有"整格恰好属于同一个真实分组"时才允许拖动排序，
     // 否则（搜索/非自定义排序把多个分组压平）顺序无法映射回数据
     const gids = new Set(sections.map(s => s.g.id));
@@ -963,11 +1011,12 @@ async function deleteItem(id) {
     return;
   }
 
-  // ★ 桌面收纳组的项没有删除按钮（cardHTML 里已按 owner 组隐藏），这里再兜底一道：
-  //   万一路径漏进来（键盘 Delete / 右键），也别真删 —— 那儿的文件是收纳搬进来的，
-  //   删启动项会把文件变孤儿，统一走「还原」。
-  if (f.g.id === 'stash') {
-    return toast('info', '桌面收纳里的项请用「还原」', '文件是收纳搬进来的，删了启动项文件会变成孤儿；要清空请点「还原」。');
+  // ★ 桌面收纳的项没有删除按钮（cardHTML 里已按来源隐藏），这里再兜底一道：
+  //   万一路径漏进来（键盘 Delete / 右键），也别真删 —— 那些项对应收纳目录里的**原件**，
+  //   删启动项只会让文件变孤儿，统一走「还原」。
+  if (isStashSourced(f.i.id) || f.g.id === 'stash') {
+    return toast('info', '这条来自「桌面收纳」，不能删',
+      '它对应收纳文件夹里的原件；要清掉请直接删文件（再用「整理收纳目录」清索引），要搬回桌面用「还原」。');
   }
 
   const ok = await confirmDialog({
@@ -1090,8 +1139,18 @@ async function moveItemsTo(gid, ids, opts) {
       if (want.has(i.id)) found.push({ g, i });
     }));
   }
+  // ★★ v2.0.33：来自「桌面收纳」的项**不许移动** —— 它们对应收纳目录里的原件，
+  //   挪到别的组会让「桌面收纳」这个镜像与实际收的东西对不上；而且用户明确要求过。
+  //   真要去分类组，它本来就按分类在里面（收纳时已归位）。
+  const blocked = found.filter(p => isStashSourced(p.i.id));
+  if (blocked.length) {
+    toast('info', blocked.length === 1 ? '这条来自「桌面收纳」，不能移动' : `${blocked.length} 项来自「桌面收纳」，不能移动`,
+      '它们对应收纳文件夹里的原件，已经在各自分类组里了；要改归属请在分类组里操作，或先「还原」搬回桌面。');
+    if (blocked.length === found.length) return 0;
+  }
+  const allowed = found.filter(p => !isStashSourced(p.i.id));
   // 已经在目标分组里的不算"移动"（先摘后加会把它们摘没，必须排除）
-  const moving = found.filter(p => p.g.id !== gid);
+  const moving = allowed.filter(p => p.g.id !== gid);
   if (!moving.length) {
     if (!(opts && opts.quiet)) toast('info', '这些项已经都在这个分组里了', dest.name);
     return 0;
@@ -1125,14 +1184,22 @@ async function batchMove(gid) {
 }
 
 async function batchDelete() {
-  const pairs = pickedPairs();
-  if (!pairs.length) return toast('bad', '先勾选要删除的启动项');
+  const all = pickedPairs();
+  if (!all.length) return toast('bad', '先勾选要删除的启动项');
+  // ★★ v2.0.33：来自「桌面收纳」的项不能删（对应收纳目录里的原件），整批里跳过它们
+  const pairs = all.filter(p => !isStashSourced(p.i.id));
+  const skipped = all.length - pairs.length;
+  if (!pairs.length) {
+    return toast('info', '这些项都来自「桌面收纳」，不能删',
+      '它们对应收纳文件夹里的原件；要清掉请删文件，要搬回桌面用「还原」。');
+  }
   const names = pairs.map(p => p.i.name || '未命名');
   const head = names.slice(0, 5).join('、');
   const ok = await confirmDialog({
     icon: '🗑️',
     title: `删除选中的 ${pairs.length} 个启动项？`,
-    text: names.length > 5 ? `${head} 等共 ${names.length} 项` : head,
+    text: (names.length > 5 ? `${head} 等共 ${names.length} 项` : head)
+      + (skipped ? `（另有 ${skipped} 项来自「桌面收纳」，这次会跳过）` : ''),
     okText: `删除 ${pairs.length} 项`,
   });
   if (!ok) return;
@@ -1528,6 +1595,11 @@ async function endDrag(e) {
 async function trashItem(id) {
   const f = findItem(id);
   if (!f) return;
+  // ★★ v2.0.33：拖到垃圾桶也不许删收纳来源的项 —— 它对应收纳目录里的原件
+  if (isStashSourced(f.i.id)) {
+    return toast('info', '这条来自「桌面收纳」，不能删',
+      '要清掉请直接删收纳文件夹里的文件（再用「整理收纳目录」清索引），要搬回桌面用「还原」。');
+  }
   f.g.items = f.g.items.filter(x => x.id !== id);
   const r = await API.saveConfig(state.config);
   if (!r.ok) return toast('bad', '删除失败', r.msg);
@@ -2131,6 +2203,7 @@ async function doStashClean() {
   const parts = [];
   if (r.removed.length) parts.push(`清理 ${r.removed.length} 个`);
   if (renamed) parts.push(`改名 ${renamed} 个`);
+  if (r.renamedItems) parts.push(`同步启动器名字 ${r.renamedItems} 条`);
   if (failed) parts.push(`${failed} 个没成`);
   toast(failed ? 'info' : 'ok',
     parts.length ? `已${parts.join('、')}` : '没有变化',
@@ -2535,6 +2608,7 @@ function settingsFromDom() {
     desktopWatch: $('#sDesktopWatch').checked,
     desktopWatchAll: $('#sDesktopWatchAll').checked,
     desktopStashNew: $('#sDesktopStashNew').checked,
+    stashAutoSync: $('#sStashAutoSync').checked,
     closeAction: $('#sCloseAction').value,
     trayQuick: $('#sTrayQuick').value,
     hoverActions: $('#sHoverActs').checked,
@@ -2605,6 +2679,7 @@ async function openSettings() {
   $('#sDesktopWatch').checked = !!s.desktopWatch;
   $('#sDesktopWatchAll').checked = !!s.desktopWatchAll;
   $('#sDesktopStashNew').checked = !!s.desktopStashNew;
+  $('#sStashAutoSync').checked = s.stashAutoSync !== false;
   $('#sDesktopWatchAll').disabled = !$('#sDesktopWatch').checked;
   $('#sDesktopStashNew').disabled = !$('#sDesktopWatch').checked;
   $('#sCloseAction').value = s.closeAction || 'tray';
@@ -3224,6 +3299,7 @@ async function saveSettings() {
     desktopWatch: $('#sDesktopWatch').checked,
     desktopWatchAll: $('#sDesktopWatchAll').checked,
     desktopStashNew: $('#sDesktopStashNew').checked,
+    stashAutoSync: $('#sStashAutoSync').checked,
     closeAction: $('#sCloseAction').value,
     trayQuick: $('#sTrayQuick').value,
     hoverActions: $('#sHoverActs').checked,
@@ -3653,7 +3729,11 @@ function bind() {
       if (card.dataset.add) return blankMenu();
       const f = findItem(card.dataset.id);
       if (!f) return blankMenu();
-      const act = await API.cardMenu(Object.assign({}, f.i, { groupId: f.g.id, inRecent: state.active === 'recent' }));
+      const act = await API.cardMenu(Object.assign({}, f.i, {
+        groupId: f.g.id,
+        inRecent: state.active === 'recent',
+        inStash: isStashSourced(f.i.id) || isStashView(),
+      }));
       if (act) await cardAction(act, card.dataset.id);
       return;
     }
@@ -4075,6 +4155,24 @@ function bind() {
   // ★ soft：先问一句「是不是只有计数变了」。是 → 就地改文本，一次重绘都不做（不闪）；
   //   不是（改了名 / 增删项 / 动设置）→ 照常重绘，只是不播入场动画。
   API.on('ql:config-changed', () => refresh({ soft: true }));
+
+  /* 启动自动对账补了东西（v2.0.33）：只在**真的补到了**时才提示一句 ——
+     平时一句都不弹，否则每次开机都冒个 toast 很快就成噪音。
+     `ql:config-changed` 已经会把界面刷新；这里只负责把"为什么多出来几个"说清楚。 */
+  API.on('ql:autosync', p => {
+    if (!p || (!p.added && !p.linked)) return;
+    const bw = p.byWhere || {};
+    const parts = [];
+    if (bw.stash) parts.push('收纳夹 ' + bw.stash);
+    if (bw.desktop) parts.push('桌面 ' + bw.desktop);
+    if (bw.shared) parts.push('公共桌面 ' + bw.shared);
+    const titles = [];
+    if (p.added) titles.push('补上 ' + p.added + ' 个启动项');
+    if (p.linked) titles.push('「桌面收纳」认回 ' + p.linked + ' 项');
+    toast('ok', '已' + titles.join('、'),
+      (parts.length ? '发现启动器还没认的：' + parts.join(' · ') + '。' : '')
+      + '只补了索引，文件一个都没动。可在「设置 → 补全未识别的项」里复核。');
+  });
 
   /* 拖入导入进度：主进程逐项提图标时推百分比（见 main.js ql:import） */
   API.on('ql:import-progress', p => {
