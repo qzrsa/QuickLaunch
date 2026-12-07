@@ -69,6 +69,9 @@ contextBridge.exposeInMainWorld('ql', {
   // 同步收纳文件夹：收纳目录里有、启动器里没有的条目（补索引，不动文件）
   stashSyncScan: () => ipcRenderer.invoke('ql:stash:sync-scan'),
   stashSyncApply: srcs => ipcRenderer.invoke('ql:stash:sync-apply', srcs),
+  // 整理收纳目录：清掉有效的死链快捷方式与同目标重复副本（删文件走回收站）
+  stashCleanScan: () => ipcRenderer.invoke('ql:stash:clean-scan'),
+  stashCleanApply: names => ipcRenderer.invoke('ql:stash:clean-apply', names),
 
   /* dev 自检：由渲染层在"准确的时刻"触发截图（主进程定时器会被节流/漂移，不可靠） */
   probeShot: name => ipcRenderer.invoke('ql:probe-shot', name),

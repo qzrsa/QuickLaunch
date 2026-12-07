@@ -2036,6 +2036,82 @@ async function doDupApply() {
   toast('ok', `已清理 ${r.removed} 个重复项`, '备份留在 data/backup（快照里能看到）');
 }
 
+/* ------------------------------------------------------------ 整理收纳目录
+ * 收纳文件夹里的两类垃圾（v2.0.30）：
+ *   dead —— 软件卸载后留下的死链（卸载器只删桌面和开始菜单，不知道收纳目录）
+ *   dup  —— 同一个程序被重复收纳，攒出 `名字 (2).lnk`、`(3).lnk`
+ * 判据全在主进程（lib/stashclean.js）：解析不出目标的项（UWP / shell 命名空间）一律不列。
+ */
+let scPreview = null;
+
+async function openStashClean() {
+  const btn = $('#btnStashClean');
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  let r;
+  try { r = await API.stashCleanScan(); }
+  catch (err) {
+    btn.disabled = false; btn.textContent = '检查…';
+    return toast('bad', '检查失败', (err && err.message) || '');
+  }
+  btn.disabled = false;
+  btn.textContent = '检查…';
+  if (!r || r.ok === false) return toast('bad', '检查失败', (r && r.msg) || '');
+  if (!r.rows.length) return toast('info', '收纳目录很干净', `扫了 ${r.total} 个快捷方式，没有失效或重复的`);
+
+  scPreview = { rows: r.rows, dir: r.dir, total: r.total, picked: new Set(r.rows.map(x => x.name)) };
+  renderScList();
+  $('#stashCleanOverlay').hidden = false;
+}
+
+function renderScList() {
+  const p = scPreview;
+  if (!p) return;
+  const tag = k => `<span class="gsrc${k === 'dead' ? ' bad' : ''}">${k === 'dead' ? '失效' : '重复'}</span>`;
+  $('#scList').innerHTML = p.rows.map(x => {
+    const on = p.picked.has(x.name);
+    return `<div class="scan-item${on ? ' on' : ''}" data-name="${esc(x.name)}">
+      <div class="cb">${on ? '✓' : ''}</div>
+      <div class="si-txt">
+        <b>${esc(x.name)}${tag(x.kind)}</b>
+        <span>${esc(x.reason)}</span>
+      </div>
+    </div>`;
+  }).join('');
+  const dead = p.rows.filter(x => x.kind === 'dead').length;
+  const dup = p.rows.length - dead;
+  $('#scSub').textContent = `扫了 ${p.total} 个快捷方式 · 失效 ${dead} 个 · 重复 ${dup} 个`
+    + (p.dir ? ` · ${p.dir}` : '');
+  $('#scCount').textContent = `已选 ${p.picked.size} 项`;
+  $('#btnScGo').disabled = !p.picked.size;
+}
+
+async function doStashClean() {
+  const p = scPreview;
+  if (!p || !p.picked.size) return;
+  const names = [...p.picked];
+  const yes = await confirmDialog({
+    icon: '🧹', title: `清理这 ${names.length} 个快捷方式？`,
+    text: '只删收纳文件夹里的快捷方式，程序本身和你桌面上的东西都不动。删到回收站，删前还会备份配置。',
+    okText: '清理', danger: true,
+  });
+  if (!yes) return;
+  $('#btnScGo').disabled = true;
+  let r;
+  try { r = await API.stashCleanApply(names); }
+  catch (err) { $('#btnScGo').disabled = false; return toast('bad', '清理失败', (err && err.message) || ''); }
+  $('#btnScGo').disabled = false;
+  if (!r || r.ok === false) return toast('bad', '清理失败', (r && r.msg) || '');
+  $('#stashCleanOverlay').hidden = true;
+  scPreview = null;
+  await refresh();
+  refreshClassifySnaps();
+  const failed = (r.failed || []).length;
+  toast(failed ? 'info' : 'ok',
+    `已清理 ${r.removed.length} 个快捷方式` + (failed ? `，${failed} 个没删成` : ''),
+    failed ? '没删成的那几个还占着文件，关掉占用它的程序再试' : '东西在回收站里，删错了能捞回来');
+}
+
 async function restoreSnap(file) {
   const go = await confirmDialog({
     icon: '♻️', title: '恢复到这个快照？',
@@ -3850,6 +3926,28 @@ function bind() {
     if (dupPreview.picked.has(id)) dupPreview.picked.delete(id);
     else dupPreview.picked.add(id);
     renderDupList();
+  });
+
+  // 整理收纳目录：清掉死链快捷方式与同目标重复副本（删文件走回收站）
+  $('#btnStashClean').addEventListener('click', openStashClean);
+  $('#btnScAll').addEventListener('click', () => {
+    if (!scPreview) return;
+    scPreview.picked = new Set(scPreview.rows.map(x => x.name));
+    renderScList();
+  });
+  $('#btnScNone').addEventListener('click', () => {
+    if (!scPreview) return;
+    scPreview.picked.clear();
+    renderScList();
+  });
+  $('#btnScGo').addEventListener('click', doStashClean);
+  $('#scList').addEventListener('click', e => {
+    const row = e.target.closest('.scan-item');
+    if (!row || !scPreview) return;
+    const name = row.dataset.name;
+    if (scPreview.picked.has(name)) scPreview.picked.delete(name);
+    else scPreview.picked.add(name);
+    renderScList();
   });
 
   /* 「关于」的两个入口：设置页脚的按钮，和侧栏底部那条状态行。

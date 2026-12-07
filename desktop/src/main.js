@@ -19,6 +19,7 @@ const classify = require('./lib/classify');
 const dedup = require('./lib/dedup');
 const desktopwatch = require('./lib/desktopwatch');
 const stash = require('./lib/stash');
+const stashclean = require('./lib/stashclean');
 const stashsync = require('./lib/stashsync');
 const updater = require('./lib/updater');
 const { imageFileToDataUrl, fileDefaultIconToDataUrl, urlIconFileToDataUrl, isImageIcon, bufferToIconDataUrl } = require('./lib/icon');
@@ -1411,6 +1412,111 @@ async function rehomeToStash(cfg, fromPaths) {
 }
 
 /**
+ * 收纳撞名判据（v2.0.30）。
+ *
+ * 由来：收纳是「搬家」，搬走之后卸载器就找不到那份快捷方式了（它只删桌面和开始菜单），
+ * 于是卸载了软件、收纳目录里的 `.lnk` 还留着；重装后再收纳就撞名，
+ * 以前一律让路成 `名字 (2).lnk`，再一轮就 `(3)`，越攒越多。
+ * 实测本机 30 个带编号的副本里 0 个属于「两个真正不同的程序碰巧同名」，
+ * 全部是同一程序的重复（或目标已删的死链）—— 所以撞名时该先问一句「这俩是同一个吗」。
+ *
+ * 判据（只对 `.lnk` / `.url` 生效，其余文件类型一律不覆盖）：
+ *   ① 新旧的「目标 + 参数」完全相同 → 同一个快捷方式，顶掉旧的；
+ *   ② 旧的目标**明确已删**（绝对路径 + statSync 回 ENOENT/ENOTDIR + 盘符在线）→ 卸载残留，顶掉；
+ *   ③ 其余（目标不同 / 解析不出 / UWP 的 AppUserModelID）→ 让路加编号。
+ * ★ 被顶掉的旧文件不删，搬到 `收纳目录\.已替换\`（名字以点开头，`shouldStash` 会跳过它）。
+ *   一来守住「只搬不删」，二来事后还能翻回去看。
+ */
+const STASH_PARKED = '.已替换';
+
+function stashLinkTarget(full, resolved) {
+  const low = String(full || '').toLowerCase();
+  if (low.endsWith('.url')) {
+    const sc = urlsc.readUrlShortcut(full);
+    return sc ? { target: urlsc.normalizeUrl(sc.url), args: '' } : null;
+  }
+  const r = resolved && resolved.get(full);
+  return r && r.target ? { target: r.target, args: r.args || '' } : null;
+}
+
+/** 目标是不是「明确已经不存在了」。绝对路径 + ENOENT/ENOTDIR + 盘符在线，三条都要。 */
+function targetGone(target) {
+  const p = String(target || '').trim().replace(/^"|"$/g, '');
+  if (!p) return false;
+  if (!(path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p))) return false;   // UWP / shell 命名空间
+  if (/^\\\\/.test(p)) return false;                                      // 网络位置，连不上不算没了
+  const root = (p.match(/^([A-Za-z]):[\\/]/) || [])[1];
+  if (root) {
+    try { fs.statSync(root.toUpperCase() + ':\\'); } catch { return false; }   // 盘没接入
+  }
+  try { fs.statSync(p); return false; } catch (e) {
+    const code = (e && e.code) || '';
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
+function sameLink(a, b) {
+  if (!a || !b) return false;
+  const na = (x) => String(x || '').replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase().trim();
+  return na(a.target) === na(b.target) && na(a.args) === na(b.args);
+}
+
+function stashParkTo(sdir, oldName, oldPath) {
+  const park = path.join(sdir, STASH_PARKED);
+  try {
+    fs.mkdirSync(park, { recursive: true });
+    const ext = path.extname(oldName);
+    const base = oldName.slice(0, oldName.length - ext.length);
+    let dst = path.join(park, oldName);
+    if (fs.existsSync(dst)) dst = path.join(park, `${base}.${Date.now()}${ext}`);
+    fs.renameSync(oldPath, dst);
+    return !fs.existsSync(oldPath);
+  } catch { return false; }
+}
+
+/**
+ * 为一批待搬的项造好撞名判据。只有 `.lnk` 需要批量问 PowerShell，`.url` 本地同步读。
+ * @returns {{canReplace:Function, onReplace:Function, names:Set<string>}}
+ */
+async function buildStashJudge(sdir, list) {
+  const linkNames = new Set();
+  const want = [];
+  for (const t of list) {
+    if (!/\.(lnk|url)$/i.test(t.name)) continue;      // 文本 / 图片 / exe 等，绝不覆盖
+    linkNames.add(t.name);
+    want.push(path.join(t.dir, t.name));
+    const old = path.join(sdir, t.name);
+    if (fs.existsSync(old)) want.push(old);
+  }
+
+  const lnks = want.filter(p => /\.lnk$/i.test(p) && fs.existsSync(p));
+  let resolved = null;
+  if (lnks.length) {
+    try { resolved = await importer.resolveShortcuts(lnks); } catch { resolved = null; }
+  }
+
+  const newTarget = new Map();    // 文件名 → 新文件的 { target, args }
+  for (const t of list) {
+    if (!linkNames.has(t.name)) continue;
+    newTarget.set(t.name, stashLinkTarget(path.join(t.dir, t.name), resolved));
+  }
+
+  const canReplace = (oldName) => {
+    if (!linkNames.has(oldName)) return false;
+    const fresh = newTarget.get(oldName);
+    if (!fresh) return false;
+    const old = stashLinkTarget(path.join(sdir, oldName), resolved);
+    if (!old) return false;                 // 旧文件解析不出目标 → 让路（保守）
+    if (sameLink(fresh, old)) return true;  // ① 同一个快捷方式
+    return targetGone(old.target);          // ② 旧目标已删 = 卸载残留
+  };
+
+  const onReplace = (oldName, oldPath) => stashParkTo(sdir, oldName, oldPath);
+
+  return { canReplace, onReplace, names: linkNames };
+}
+
+/**
  * 搬一批桌面项进收纳目录，并收进「桌面收纳」分组。
  * @param {{dir:string,name:string}[]} tasks 要搬的项（可跨多个桌面目录）
  */
@@ -1427,10 +1533,13 @@ async function stashTasks(cfg, tasks, emit) {
 
   const failed = [];
   const movedTo = [];
+  const judge = await buildStashJudge(sdir, list);
   let done = 0;
   for (const [dir, names] of byDir) {
     const r = stash.moveEntries(dir, sdir, names, {
       fs,
+      canReplace: judge.canReplace,
+      onReplace: judge.onReplace,
       onEach: (k, name) => { if (emit) emit({ phase: 'move', done: done + k, total: list.length, name }); },
     });
     done += names.length;   // 进度按"尝试过的条数"走：失败项也算走过，别让条卡在 99%
@@ -1677,9 +1786,93 @@ function registerIpc() {
     }
   });
 
-  /** 撤销一次清理：把备份里的 item 原样塞回原分组（已在别处的不重复插） */
-  ipcMain.handle('ql:items:restore', (_e, pairs) => {
+  /* ---------------- 整理收纳目录：清掉失效与重复的快捷方式（v2.0.30） ----------------
+   * 由来见 lib/stash.js 的 pickName 与 lib/stashclean.js 头部说明。
+   * 三条不许省：
+   *   ① 只碰 `.lnk` / `.url`，判据只认「目标明确已删」与「同目标多份」；
+   *      解析不出目标（UWP 的 AppUserModelID、shell 命名空间）一律不动。
+   *   ② 执行前**重新扫一遍**再重判：渲染层拿的是几十秒前的清单，也可能被伪造。
+   *   ③ 先备份配置；删文件走**回收站**（shell.trashItem）而不是 unlink —— 误删能捞回来。
+   */
+  async function collectStashEntries(sdir) {
+    let names = [];
+    try { names = fs.readdirSync(sdir).filter(n => stashclean.isCleanable(n)); } catch { return []; }
+    if (!names.length) return [];
+    const lnks = names.filter(n => /\.lnk$/i.test(n)).map(n => path.join(sdir, n));
+    let map = null;
+    if (lnks.length) { try { map = await importer.resolveShortcuts(lnks); } catch { map = null; } }
+    return names.map(n => {
+      const full = path.join(sdir, n);
+      if (/\.url$/i.test(n)) {
+        const s = urlsc.readUrlShortcut(full);
+        return { name: n, target: s ? urlsc.normalizeUrl(s.url) : '', args: '', full };
+      }
+      const r = map && map.get(full);
+      return { name: n, target: r ? r.target : '', args: (r && r.args) || '', full };
+    });
+  }
+
+  ipcMain.handle('ql:stash:clean-scan', async () => {
     try {
+      const sdir = stashDirOf(store.load());
+      const entries = await collectStashEntries(sdir);
+      const r = stashclean.scan(entries);
+      return { ok: true, dir: sdir, total: entries.length, rows: stashclean.toRows(r) };
+    } catch (e) {
+      return { ok: false, msg: e.message, dir: '', total: 0, rows: [] };
+    }
+  });
+
+  ipcMain.handle('ql:stash:clean-apply', async (_e, names) => {
+    try {
+      const cfg = store.load();
+      const sdir = stashDirOf(cfg);
+      const want = new Set((Array.isArray(names) ? names : []).filter(x => typeof x === 'string'));
+      const entries = await collectStashEntries(sdir);
+      const rows = stashclean.toRows(stashclean.scan(entries)).filter(x => want.has(x.name));
+      if (!rows.length) return { ok: true, removed: [], failed: [], backup: '', dropped: 0 };
+
+      let backup = '';
+      try { backup = writeConfigBackup(cfg, 'stash'); }
+      catch (e) { return { ok: false, msg: '备份没写成，已放弃这次整理：' + e.message, removed: [], failed: [], dropped: 0 }; }
+
+      const removed = [];
+      const failed = [];
+      for (const row of rows) {
+        const full = path.join(sdir, row.name);
+        if (!fs.existsSync(full)) { failed.push({ name: row.name, reason: '文件已经不在了' }); continue; }
+        try {
+          await shell.trashItem(full);        // ★ 回收站，不是 unlink
+          removed.push(row.name);
+        } catch (e) {
+          failed.push({ name: row.name, reason: (e && e.message) || String(e) });
+        }
+      }
+
+      // 配置里 path 正好指向被删文件的项跟着移除（不然留一堆打不开的死项）。
+      // ★ 收纳时会 .lnk 解析成 exe 路径，所以大多数项并不指向文件本身 —— 这里命中的只是兜底。
+      let dropped = 0;
+      if (removed.length) {
+        const gone = new Set(removed.map(n => path.join(sdir, n).toLowerCase()));
+        for (const g of (cfg.groups || [])) {
+          const keep = (g.items || []).filter(it => !gone.has(String((it && it.path) || '').toLowerCase()));
+          dropped += (g.items || []).length - keep.length;
+          g.items = keep;
+        }
+        if (dropped) {
+          store.save(cfg);
+          buildTray();
+          try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
+        }
+      }
+      return { ok: true, removed, failed, backup, dropped };
+    } catch (e) {
+      return { ok: false, msg: e.message, removed: [], failed: [], dropped: 0 };
+    }
+  });
+
+  /** 撤销一次清理：把备份里的 item 原样塞回原分组（已在别处的不重复插） */
+  ipcMain.handle('ql:items:restore', (_e, pairs) => {    try {
       const cfg = store.load();
       let restored = 0;
       (Array.isArray(pairs) ? pairs : []).forEach(p => {

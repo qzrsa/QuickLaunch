@@ -4323,6 +4323,209 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         '★ 列表带回 kind，界面上能区分「整理」「收纳」「去重」快照');
     }
 
+    // —— v2.0.30：收纳撞名按目标判重（不再攒 (2)/(3)）+ 整理收纳目录 ——
+    {
+      const stash = require('../src/lib/stash');
+      const stashclean = require('../src/lib/stashclean');
+      const P = (...a) => path.join(...a);
+      const realFs = fs;
+      const ROOT = P(TMP, 'stash-judge');
+      const fresh = (sub) => {
+        const d = P(ROOT, sub);
+        realFs.rmSync(d, { recursive: true, force: true });
+        realFs.mkdirSync(P(d, 'to'), { recursive: true });
+        realFs.mkdirSync(P(d, 'from'), { recursive: true });
+        return d;
+      };
+
+      // ① 不撞名 → 名字原样，replace=false
+      const d1 = fresh('n1');
+      realFs.writeFileSync(P(d1, 'to', '任务计划.lnk'), 'OLD');
+      ok(stash.pickName(P(d1, 'to'), '另一个.lnk', realFs).name === '另一个.lnk',
+        '没撞名就直接用原名（不无缘无故加编号）');
+      ok(stash.pickName(P(d1, 'to'), '任务计划.lnk', realFs).replace === false,
+        '★ 撞名但没给判据 → replace 必须是 false（老行为，绝不默默覆盖）');
+
+      // ② 撞名 + 判据说「是同一个」→ 顶掉旧的、名字保持干净
+      const d2 = fresh('n2');
+      realFs.writeFileSync(P(d2, 'to', '火绒安全软件.lnk'), 'OLD');
+      let parked = '';
+      const pick2 = stash.pickName(P(d2, 'to'), '火绒安全软件.lnk', realFs, {
+        canReplace: () => true,
+        onReplace: (n, p) => { parked = p; realFs.renameSync(p, P(d2, 'parked.lnk')); return true; },
+      });
+      ok(pick2.name === '火绒安全软件.lnk' && pick2.replace === true,
+        `★★ 同一个快捷方式撞名 → 顶掉旧的、保留干净名字（实际 ${pick2.name}）`);
+      ok(!realFs.existsSync(parked), '★★ 顶掉不是删掉：旧文件被搬走了（调用方负责搬，不硬删）');
+
+      // ③ 判据抛异常 → 退回加编号（判据写错也只退化成老行为，不丢文件）
+      const d3 = fresh('n3');
+      realFs.writeFileSync(P(d3, 'to', 'x.lnk'), 'OLD');
+      const pick3 = stash.pickName(P(d3, 'to'), 'x.lnk', realFs, {
+        canReplace: () => { throw new Error('解析炸了'); },
+        onReplace: () => true,
+      });
+      ok(pick3.name === 'x (2).lnk' && pick3.replace === false,
+        '★ 判据抛异常 → 让路加编号（不能因为判据崩了就把旧文件弄没了）');
+      ok(realFs.readFileSync(P(d3, 'to', 'x.lnk'), 'utf8') === 'OLD', '旧文件完好');
+
+      // ④ onReplace 说成功了、但文件还在 → 仍然加编号（★★ 这条是防「硬覆盖」的最后一道闸）
+      const d4 = fresh('n4');
+      realFs.writeFileSync(P(d4, 'to', 'y.lnk'), 'OLD');
+      const pick4 = stash.pickName(P(d4, 'to'), 'y.lnk', realFs, {
+        canReplace: () => true,
+        onReplace: () => true,                       // 撒谎：什么都没干
+      });
+      ok(pick4.name === 'y (2).lnk' && pick4.replace === false,
+        '★★ onReplace 说成功但旧文件还在 → 依然让路加编号（"必须 dst 不存在"才算替换成功）');
+      ok(realFs.readFileSync(P(d4, 'to', 'y.lnk'), 'utf8') === 'OLD', '★ 旧内容一个字都没被覆盖');
+
+      // ⑤ onReplace 抛异常 → 同样让路
+      const d5 = fresh('n5');
+      realFs.writeFileSync(P(d5, 'to', 'z.lnk'), 'OLD');
+      ok(stash.pickName(P(d5, 'to'), 'z.lnk', realFs, {
+        canReplace: () => true,
+        onReplace: () => { throw new Error('搬不动'); },
+      }).name === 'z (2).lnk', '★ onReplace 抛异常 → 让路加编号');
+
+      // ⑥ moveEntries 会带上判据，并把 replaced 记在结果里（进度/日志要看得到）
+      const d6 = fresh('n6');
+      realFs.writeFileSync(P(d6, 'from', '火绒安全软件.lnk'), 'NEW');
+      realFs.writeFileSync(P(d6, 'to', '火绒安全软件.lnk'), 'OLD');
+      const mv6 = stash.moveEntries(P(d6, 'from'), P(d6, 'to'), ['火绒安全软件.lnk'], {
+        fs: realFs,
+        canReplace: () => true,
+        onReplace: (n, p) => { realFs.rmSync(p, { force: true }); return true; },
+      });
+      ok(mv6.moved.length === 1 && mv6.moved[0].replaced === true
+        && realFs.readFileSync(P(d6, 'to', '火绒安全软件.lnk'), 'utf8') === 'NEW',
+        '★★ moveEntries 走判据：搬完只有一份、内容是最新的（不再攒 (2)）');
+
+      // ⑦ 判据只对快捷方式生效 —— 别的文件类型撞名一律让路（文本/图片内容不同，合并就是丢数据）
+      ok(/if \(!\/\\\.\(lnk\|url\)\$\/i\.test\(t\.name\)\) continue;/.test(mainSrcC)
+        && /if \(!linkNames\.has\(oldName\)\) return false;/.test(mainSrcC),
+        '★★ 撞名判据只对 .lnk / .url 生效，其余类型绝不覆盖');
+      ok(/const STASH_PARKED = '\.已替换';/.test(mainSrcC),
+        '★ 被顶掉的旧文件搬到「.已替换」而不是删掉（守住"只搬不删"，事后能翻回去）');
+      ok(/canReplace: judge\.canReplace,[\s\S]{0,80}onReplace: judge\.onReplace,/.test(mainSrcC),
+        '★ stashTasks 把判据真的接进 moveEntries 了（造了不用等于没修）');
+      ok(/const old = path\.join\(sdir, t\.name\);[\s\S]{0,80}want\.push\(old\)/.test(mainSrcC),
+        '★ 已在收纳目录里的那份也要解析目标（不解析就比不出"是不是同一个"）');
+
+      // ⑧ 清理判据：只认快捷方式
+      ok(stashclean.isCleanable('a.lnk') && stashclean.isCleanable('b.URL'),
+        '清理只碰 .lnk / .url');
+      ok(!stashclean.isCleanable('报告.docx') && !stashclean.isCleanable('照片.jpg')
+        && !stashclean.isCleanable('某文件夹'),
+        '★ 文档 / 图片 / 文件夹不参与整理（它们同名是内容不同，合并就是丢数据）');
+
+      ok(stashclean.baseNameOf('火绒 (2).lnk') === '火绒.lnk'
+        && stashclean.baseNameOf('火绒（3）.lnk') === '火绒.lnk'
+        && stashclean.baseNameOf('火绒.lnk') === '火绒.lnk',
+        '认得出全角/半角的副本编号');
+      ok(stashclean.linkKey('C:/A/X.exe', '') === stashclean.linkKey('c:\\a\\x.exe', ''),
+        '★ 同一个目标（斜杠方向/大小写不同）算同一个快捷方式');
+      ok(stashclean.linkKey('C:\\a\\x.exe', '--a') !== stashclean.linkKey('C:\\a\\x.exe', '--b'),
+        '★ 参数不同就不是同一个（同一个 exe 的不同启动参数是两件事）');
+
+      // ⑨ 失效判据：三条同时满足才算 —— 宁可漏判，不可错删
+      const mkStat = (alive) => {
+        const set = new Set(alive.map(s => String(s).toLowerCase().replace(/\//g, '\\')));
+        return (p) => {
+          const k = String(p).toLowerCase().replace(/\//g, '\\');
+          if (/^[a-z]:\\$/.test(k)) return {};        // 盘符在线
+          if (set.has(k)) return {};
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        };
+      };
+      const st1 = mkStat(['C:\\Program Files\\火绒\\hr.exe']);
+      ok(stashclean.isGone('C:\\Program Files\\火绒\\hr.exe', st1) === false,
+        '目标还在 → 不算失效');
+      ok(stashclean.isGone('C:\\Program Files\\已卸载\\x.exe', st1) === true,
+        '★ 绝对路径 + ENOENT → 判失效（软件卸载了，快捷方式成了死链）');
+      ok(stashclean.isGone('Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', st1) === false,
+        '★★ UWP 的 AppUserModelID 不是路径，绝不判失效（判错就把「计算器」删了）');
+      ok(stashclean.isGone('', st1) === false && stashclean.isGone('notepad.exe', st1) === false,
+        '★★ 空目标 / 裸命令名不判失效（shell 命名空间与 PATH 命令解析不出路径）');
+      ok(stashclean.isGone('\\\\server\\share\\x.exe', st1) === false,
+        '★★ 网络位置连不上 ≠ 没了（拔了网线不该把快捷方式清掉）');
+      const stDenied = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+      ok(stashclean.isGone('C:\\x\\y.exe', stDenied) === false,
+        '★★ 只有 ENOENT/ENOTDIR 才算失效（EACCES 是没权限看，文件可能好好的）');
+      const stNoDrive = (p) => {
+        const k = String(p).toLowerCase().replace(/\//g, '\\');
+        if (/^[a-z]:\\$/.test(k)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      };
+      ok(stashclean.isGone('E:\\备份\\a.exe', stNoDrive) === false,
+        '★★ 盘没接入（U 盘拔了）不判失效 —— 否则一拔盘就把整批快捷方式清光');
+
+      // ⑩ 扫一遍：失效 + 重复，留哪份有讲究
+      const st2 = mkStat(['C:\\App\\火绒.exe', 'C:\\App\\星布谷地.exe', 'C:\\App\\Chrome.exe']);
+      const r10 = stashclean.scan([
+        { name: '火绒安全软件.lnk', target: 'C:\\App\\火绒.exe', args: '' },
+        { name: '火绒安全软件 (2).lnk', target: 'C:\\App\\火绒.exe', args: '' },
+        { name: '火绒安全软件 (3).lnk', target: 'C:\\App\\火绒.exe', args: '' },
+        { name: 'PiuLink.lnk', target: 'C:\\App\\PiuLink.exe', args: '' },
+        { name: '星布谷地 (2).lnk', target: 'C:\\App\\星布谷地.exe', args: '' },
+        { name: '控制面板 (2).lnk', target: '', args: '' },
+        { name: '笔记.txt', target: 'C:\\App\\没了.txt', args: '' },
+      ], { statSync: st2 });
+      ok(r10.dead.length === 1 && r10.dead[0].name === 'PiuLink.lnk',
+        `★ 只清「目标明确已删」的（实际 ${r10.dead.map(x => x.name).join(' / ')}）`);
+      ok(r10.dup.length === 2 && r10.keep.includes('火绒安全软件.lnk') && r10.keep.includes('星布谷地 (2).lnk'),
+        '★★ 同目标多份只留一份，且优先留**不带编号**的那份');
+      ok(!r10.dup.some(x => x.name === '星布谷地 (2).lnk'),
+        '★★ 只有一份的就算带编号也不删（名字难看≠该删，目标还在就留着）');
+      ok(r10.keep.includes('控制面板 (2).lnk'),
+        '★★ 解析不出目标的一律保留（shell 命名空间，追目标必误判）');
+      ok(!r10.dead.some(x => x.name === '笔记.txt') && !r10.dup.some(x => x.name === '笔记.txt'),
+        '★ 非快捷方式连"失效"都不判（传进来了也忽略）');
+
+      const rows10 = stashclean.toRows(r10);
+      ok(rows10.every(x => x.level === 'certain'),
+        '清单里每一条都是「确定」级 —— 界面上才敢默认全选');
+      ok(rows10.find(x => x.name === 'PiuLink.lnk').reason.includes('已不存在')
+        && rows10.find(x => x.name === '火绒安全软件 (2).lnk').reason.includes('火绒安全软件.lnk'),
+        '★ 每条都写清理由（点「确定失效」时人得看得懂为什么）');
+
+      // ⑪ 两个 IPC：扫 / 执行，且执行前重扫、先备份、走回收站
+      const htmlSm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+      const cssSm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+      const preloadSm = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+      const appSm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      ok(/'ql:stash:clean-scan'/.test(mainSrcC) && /'ql:stash:clean-apply'/.test(mainSrcC),
+        '主进程两个 IPC：clean-scan / clean-apply');
+      const applyAt = mainSrcC.indexOf("ipcMain.handle('ql:stash:clean-apply'");
+      const applySrc = mainSrcC.slice(applyAt, applyAt + 3000);
+      ok(applySrc.indexOf('collectStashEntries(') < applySrc.indexOf('writeConfigBackup(cfg'),
+        '★★ 执行时重新扫一遍再重判（渲染层拿的是几十秒前的清单，也可能被伪造）');
+      ok(applySrc.indexOf('writeConfigBackup(cfg') < applySrc.indexOf('shell.trashItem('),
+        '★ 先备份配置，再动文件');
+      ok(/shell\.trashItem\(full\)/.test(applySrc) && !/unlinkSync/.test(applySrc),
+        '★★ 删文件走回收站（shell.trashItem），不是 unlink —— 误删能捞回来');
+      ok(/备份没写成，已放弃这次整理/.test(applySrc),
+        '★ 备份写不出来就整批放弃，一项都不删');
+      ok(/stashclean\.toRows\(stashclean\.scan\(entries\)\)\.filter\(x => want\.has\(x\.name\)\)/.test(applySrc),
+        '★★ 只删「重新扫出来的、且用户勾了的」交集 —— 渲染层传来的名字不能直接当删单');
+      ok(/stashCleanScan: \(\) => ipcRenderer\.invoke\('ql:stash:clean-scan'\)/.test(preloadSm)
+        && /stashCleanApply: names => ipcRenderer\.invoke\('ql:stash:clean-apply', names\)/.test(preloadSm),
+        'preload 暴露 stashCleanScan / stashCleanApply');
+
+      // ⑫ 界面接线
+      ok(/id="btnStashClean"/.test(htmlSm) && /id="stashCleanOverlay"/.test(htmlSm),
+        '设置里「整理收纳目录」入口 + 独立弹窗');
+      ok(/id="btnScAll"/.test(htmlSm) && /id="btnScNone"/.test(htmlSm) && /id="btnScGo"/.test(htmlSm),
+        '弹窗有 全选 / 全不选 / 确定 三个按钮');
+      ok(/async function openStashClean/.test(appSm) && /function renderScList/.test(appSm)
+        && /async function doStashClean/.test(appSm),
+        '渲染层三段：检查 → 画清单 → 执行');
+      ok(/API\.stashCleanScan\(\)/.test(appSm) && /API\.stashCleanApply\(/.test(appSm),
+        '渲染层两个调用都接线了');
+      ok(/\.gsrc\.bad/.test(cssSm),
+        '★ 「失效」标记有独立配色（与「重复」区分开）');
+    }
+
     // —— v2.0.23：同步收纳文件夹 + 公共桌面（%PUBLIC%\Desktop）——
     {
       const stashsync = require('../src/lib/stashsync');

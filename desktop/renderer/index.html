@@ -488,6 +488,13 @@
               </div>
               <button class="btn sm" id="btnPruneInvalid">检查…</button>
             </div>
+            <div class="act-row">
+              <div class="act-txt">
+                <div class="act-t">整理收纳目录</div>
+                <div class="act-d">收纳文件夹里会有两类垃圾：软件卸载后留下的死链快捷方式，以及同一个程序被重复收纳攒出的 <code>名字 (2).lnk</code>、<code>(3).lnk</code>。列出来后勾选清理，删走回收站、删前备份</div>
+              </div>
+              <button class="btn sm" id="btnStashClean">检查…</button>
+            </div>
           </div>
         </section>
 
@@ -690,6 +697,35 @@
       <div class="spacer"></div>
       <button class="btn sm" data-close>取消</button>
       <button class="btn danger sm" id="btnDupGo">删除选中项</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 整理收纳目录 ===================== -->
+<div class="overlay" id="stashCleanOverlay" hidden>
+  <div class="modal wide">
+    <div class="modal-head">
+      <div class="mh-ic">🧹</div>
+      <div>
+        <h2>整理收纳目录</h2>
+        <p id="scSub">检查中…</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="x-btn" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="prune-bar">
+        <button class="btn sm" id="btnScAll">全选建议项</button>
+        <button class="btn sm" id="btnScNone">全不选</button>
+        <span class="muted-note">删的是收纳文件夹里的快捷方式，走回收站还能捞回来；解析不出目标的（如「控制面板」）一律不列</span>
+      </div>
+      <div class="scan-list" id="scList"></div>
+    </div>
+    <div class="modal-foot">
+      <span id="scCount" class="muted-note">已选 0 项</span>
+      <div class="spacer"></div>
+      <button class="btn sm" data-close>取消</button>
+      <button class="btn danger sm" id="btnScGo">清理选中项</button>
     </div>
   </div>
 </div>
