@@ -10,7 +10,10 @@
  *
  * 两类可清理项：
  *   dead —— 目标是明确不存在的绝对路径（软件已卸载 / 装到了别的盘又拔掉了不算）。
- *   dup  —— 同一批里有多份指向**同一个目标 + 同一组参数**的快捷方式，只留一份。
+ *   dup  —— 同一批里有多份指向**同一个目标 + 同一组参数**的快捷方式，
+ *           且这一组里**存在不带编号的那份** —— 才清带编号的（保证清完还剩一个干净名字）。
+ *           整组都是 `(2)`、`(3)`（原件已被删/已失效）就一条都不动：删下去只剩一个带编号的，
+ *           既没变干净，又少了一个入口。
  *
  * ★★ 判据只认 `.lnk` / `.url`，别的一概不动：
  *   用户桌面上的文本文档、图片、自编译 exe 也可能撞名，但它们内容不同，
@@ -102,10 +105,12 @@ function scan(entries, o = {}) {
     alive.push(e);
   }
 
-  // 重复：按「目标 + 参数」分组，同组多份只留一份。
-  // 留哪份？① 不带编号的优先（`火绒.lnk` 比 `火绒 (2).lnk` 干净）
-  //         ② 否则留名字最短的（编号小的）
-  //      ③ 再不行按名字字典序（结果稳定，两次扫描不会时左时右）
+  // 重复：按「目标 + 参数」分组。
+  // ★★ 只有**这一组里存在不带编号的那份**时，才清带编号的 —— 保证清完还剩一个干净名字。
+  //   整组都带编号（如 `星布谷地 (3).lnk` / `(4).lnk`，原件已失效被删）→ 一条都不动：
+  //   删下去只能剩一个「带编号的」，既没变干净，又少了一个入口。
+  //   干净名字之间若仍有多份（`WizTree.lnk` / `WizTree64.exe.lnk` 指向同一个 exe），
+  //   照旧留一份、其余算重复。
   const groups = new Map();
   for (const e of alive) {
     const k = linkKey(e.target, e.args);
@@ -114,17 +119,16 @@ function scan(entries, o = {}) {
   }
   const pref = (n) => (COPY_SUFFIX.test(path.basename(String(n), path.extname(String(n)))) ? 1 : 0);
   for (const arr of groups.values()) {
-    if (arr.length < 2) { keep.push(arr[0].name); continue; }
-    const sorted = arr.slice().sort((a, b) => {
-      const pa = pref(a.name); const pb = pref(b.name);
-      if (pa !== pb) return pa - pb;
-      if (a.name.length !== b.name.length) return a.name.length - b.name.length;
-      return a.name < b.name ? -1 : 1;
-    });
-    const best = sorted[0];
+    const clean = arr.filter(e => pref(e.name) === 0);
+    if (!clean.length) { for (const e of arr) keep.push(e.name); continue; }
+
+    const sortedClean = clean.slice().sort((a, b) =>
+      (a.name.length - b.name.length) || (a.name < b.name ? -1 : 1));
+    const best = sortedClean[0];
     keep.push(best.name);
-    for (const d of sorted.slice(1)) {
-      dup.push({ name: d.name, target: d.target, keep: best.name });
+    for (const d of sortedClean.slice(1)) dup.push({ name: d.name, target: d.target, keep: best.name });
+    for (const e of arr) {
+      if (pref(e.name) === 1) dup.push({ name: e.name, target: e.target, keep: best.name });
     }
   }
 

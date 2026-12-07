@@ -4489,6 +4489,29 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         && rows10.find(x => x.name === '火绒安全软件 (2).lnk').reason.includes('火绒安全软件.lnk'),
         '★ 每条都写清理由（点「确定失效」时人得看得懂为什么）');
 
+      // ⑩b v2.0.31（用户给的判据）：**保证还剩一个不带编号的**，才清带编号的
+      const r11 = stashclean.scan([
+        { name: '星布谷地 (3).lnk', target: 'G:\\miHoYo Launcher\\launcher.exe', args: '' },
+        { name: '星布谷地 (4).lnk', target: 'G:\\miHoYo Launcher\\launcher.exe', args: '' },
+      ], { statSync: mkStat(['G:\\miHoYo Launcher\\launcher.exe']) });
+      ok(r11.dup.length === 0 && r11.keep.length === 2,
+        '★★ 整组都带编号（原件早已失效/被删）→ 一条都不动：删下去只剩一个带编号的，既没变干净又少一个入口');
+      ok(stashclean.scan([
+        { name: '搞机工具箱 (2).lnk', target: 'D:\\app\\gj.exe', args: '' },
+      ], { statSync: mkStat(['D:\\app\\gj.exe']) }).keep.length === 1,
+        '★ 带编号但目标还活着、且只有这一份 → 保留（那是这个程序在文件夹里唯一的入口）');
+      const r12 = stashclean.scan([
+        { name: 'WizTree.lnk', target: 'C:\\App\\WizTree.exe', args: '' },
+        { name: 'WizTree64.exe.lnk', target: 'C:\\App\\WizTree.exe', args: '' },
+      ], { statSync: mkStat(['C:\\App\\WizTree.exe']) });
+      ok(r12.dup.length === 1 && r12.keep[0] === 'WizTree.lnk',
+        '★ 干净名字之间仍有多份（同一个 exe 的两个开始菜单项）→ 留名字短的，其余仍算重复');
+      ok(stashclean.scan([
+        { name: '火绒安全软件.lnk', target: 'C:\\App\\hr.exe', args: '' },
+        { name: '火绒安全软件 (2).lnk', target: 'C:\\App\\hr.exe', args: '' },
+      ], { statSync: mkStat(['C:\\App\\hr.exe']) }).dup[0].keep === '火绒安全软件.lnk',
+        '★★ 组里有干净名字 → 清带编号的，且 keep 必须指向那个干净名字');
+
       // ⑪ 两个 IPC：扫 / 执行，且执行前重扫、先备份、走回收站
       const htmlSm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
       const cssSm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
