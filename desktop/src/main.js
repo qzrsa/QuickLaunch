@@ -1786,13 +1786,14 @@ function registerIpc() {
     }
   });
 
-  /* ---------------- 整理收纳目录：清掉失效与重复的快捷方式（v2.0.30） ----------------
+  /* ---------------- 整理收纳目录：清掉失效与重复的快捷方式，顺带去掉编号（v2.0.30/32） ----------------
    * 由来见 lib/stash.js 的 pickName 与 lib/stashclean.js 头部说明。
    * 三条不许省：
    *   ① 只碰 `.lnk` / `.url`，判据只认「目标明确已删」与「同目标多份」；
    *      解析不出目标（UWP 的 AppUserModelID、shell 命名空间）一律不动。
    *   ② 执行前**重新扫一遍**再重判：渲染层拿的是几十秒前的清单，也可能被伪造。
    *   ③ 先备份配置；删文件走**回收站**（shell.trashItem）而不是 unlink —— 误删能捞回来。
+   * 另有一档「只改名不删」（v2.0.32）：见下面 rens 那段。
    */
   async function collectStashEntries(sdir) {
     let names = [];
@@ -1830,15 +1831,17 @@ function registerIpc() {
       const want = new Set((Array.isArray(names) ? names : []).filter(x => typeof x === 'string'));
       const entries = await collectStashEntries(sdir);
       const rows = stashclean.toRows(stashclean.scan(entries)).filter(x => want.has(x.name));
-      if (!rows.length) return { ok: true, removed: [], failed: [], backup: '', dropped: 0 };
+      const dels = rows.filter(x => x.kind === 'dead' || x.kind === 'dup');
+      const rens = rows.filter(x => x.kind === 'rename');
+      if (!rows.length) return { ok: true, removed: [], renamed: [], failed: [], backup: '', dropped: 0 };
 
       let backup = '';
       try { backup = writeConfigBackup(cfg, 'stash'); }
-      catch (e) { return { ok: false, msg: '备份没写成，已放弃这次整理：' + e.message, removed: [], failed: [], dropped: 0 }; }
+      catch (e) { return { ok: false, msg: '备份没写成，已放弃这次整理：' + e.message, removed: [], renamed: [], failed: [], dropped: 0 }; }
 
       const removed = [];
       const failed = [];
-      for (const row of rows) {
+      for (const row of dels) {
         const full = path.join(sdir, row.name);
         if (!fs.existsSync(full)) { failed.push({ name: row.name, reason: '文件已经不在了' }); continue; }
         try {
@@ -1849,8 +1852,26 @@ function registerIpc() {
         }
       }
 
+      // ★★ 改名必须排在删除之后：`星布谷地.lnk` 那份失效被删掉之后，
+      //    `星布谷地 (3).lnk` 才腾得出干净名字。反过来先改就一定撞名。
+      // 只改名、不删任何东西：改名失败也只是留着编号，不会少一个入口。
+      const renamed = [];
+      for (const row of rens) {
+        const from = path.join(sdir, row.name);
+        const to = path.join(sdir, row.to);
+        if (!fs.existsSync(from)) { failed.push({ name: row.name, reason: '文件已经不在了' }); continue; }
+        if (fs.existsSync(to)) { failed.push({ name: row.name, reason: `「${row.to}」已被占用` }); continue; }
+        try {
+          fs.renameSync(from, to);
+          renamed.push({ from: row.name, to: row.to });
+        } catch (e) {
+          failed.push({ name: row.name, reason: (e && e.message) || String(e) });
+        }
+      }
+
       // 配置里 path 正好指向被删文件的项跟着移除（不然留一堆打不开的死项）。
       // ★ 收纳时会 .lnk 解析成 exe 路径，所以大多数项并不指向文件本身 —— 这里命中的只是兜底。
+      // ★ 改名不动配置：项名是导入时取的名字，跟磁盘上的文件名从此各走各的，不影响启动。
       let dropped = 0;
       if (removed.length) {
         const gone = new Set(removed.map(n => path.join(sdir, n).toLowerCase()));
@@ -1865,9 +1886,9 @@ function registerIpc() {
           try { win?.webContents.send('ql:config-changed'); } catch { /* 窗口没了就算了 */ }
         }
       }
-      return { ok: true, removed, failed, backup, dropped };
+      return { ok: true, removed, renamed, failed, backup, dropped };
     } catch (e) {
-      return { ok: false, msg: e.message, removed: [], failed: [], dropped: 0 };
+      return { ok: false, msg: e.message, removed: [], renamed: [], failed: [], dropped: 0 };
     }
   });
 

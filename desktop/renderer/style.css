@@ -923,6 +923,8 @@ body.edit-mode .content { padding-bottom: 108px; }
 .gsrc.copy { color: var(--warn); background: var(--warn-soft); border-radius: 5px; padding: 0 5px; }
 /* 「失效」标记（整理收纳目录）：目标已经不在了，留着双击也打不开 */
 .gsrc.bad { color: var(--danger); background: var(--danger-soft); border-radius: 5px; padding: 0 5px; }
+/* 「改名」标记（整理收纳目录 v2.0.32）：不删，只把 (2)(3) 去掉 —— 用中性色，别让人以为要删东西 */
+.gsrc.ren { color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 0 5px; }
 .src-tag.bad { background: var(--danger-soft); color: var(--danger); }
 .src-tag.warn { background: var(--warn-soft); color: var(--warn); }
 .scan-item.warn .cb { border-color: var(--warn); }

@@ -2040,6 +2040,8 @@ async function doDupApply() {
  * 收纳文件夹里的两类垃圾（v2.0.30）：
  *   dead —— 软件卸载后留下的死链（卸载器只删桌面和开始菜单，不知道收纳目录）
  *   dup  —— 同一个程序被重复收纳，攒出 `名字 (2).lnk`、`(3).lnk`
+ * 第三档「改名」（v2.0.32）：保留下来的项名字里带编号、而干净名字已经空得出来
+ * （`星布谷地 (3).lnk` → `星布谷地.lnk`）→ 只改名，不删，入口一个不丢。
  * 判据全在主进程（lib/stashclean.js）：解析不出目标的项（UWP / shell 命名空间）一律不列。
  */
 let scPreview = null;
@@ -2051,13 +2053,13 @@ async function openStashClean() {
   let r;
   try { r = await API.stashCleanScan(); }
   catch (err) {
-    btn.disabled = false; btn.textContent = '检查…';
+    btn.disabled = false; btn.textContent = '整理…';
     return toast('bad', '检查失败', (err && err.message) || '');
   }
   btn.disabled = false;
-  btn.textContent = '检查…';
+  btn.textContent = '整理…';
   if (!r || r.ok === false) return toast('bad', '检查失败', (r && r.msg) || '');
-  if (!r.rows.length) return toast('info', '收纳目录很干净', `扫了 ${r.total} 个快捷方式，没有失效或重复的`);
+  if (!r.rows.length) return toast('info', '收纳目录很干净', `扫了 ${r.total} 个快捷方式，没有失效、重复或带编号的`);
 
   scPreview = { rows: r.rows, dir: r.dir, total: r.total, picked: new Set(r.rows.map(x => x.name)) };
   renderScList();
@@ -2068,7 +2070,11 @@ async function openStashClean() {
 function renderScList() {
   const p = scPreview;
   if (!p) return;
-  const tag = k => `<span class="gsrc${k === 'dead' ? ' bad' : ''}">${k === 'dead' ? '失效' : '重复'}</span>`;
+  const tag = k => {
+    if (k === 'dead') return '<span class="gsrc bad">失效</span>';
+    if (k === 'rename') return '<span class="gsrc ren">改名</span>';
+    return '<span class="gsrc">重复</span>';
+  };
   $('#scList').innerHTML = p.rows.map(x => {
     const on = p.picked.has(x.name);
     return `<div class="scan-item${on ? ' on' : ''}" data-name="${esc(x.name)}">
@@ -2080,37 +2086,55 @@ function renderScList() {
     </div>`;
   }).join('');
   const dead = p.rows.filter(x => x.kind === 'dead').length;
-  const dup = p.rows.length - dead;
-  $('#scSub').textContent = `扫了 ${p.total} 个快捷方式 · 失效 ${dead} 个 · 重复 ${dup} 个`
+  const dup = p.rows.filter(x => x.kind === 'dup').length;
+  const ren = p.rows.filter(x => x.kind === 'rename').length;
+  $('#scSub').textContent = `扫了 ${p.total} 个快捷方式 · 失效 ${dead} · 重复 ${dup} · 改名 ${ren}`
     + (p.dir ? ` · ${p.dir}` : '');
   $('#scCount').textContent = `已选 ${p.picked.size} 项`;
+  const pickDel = p.rows.filter(x => p.picked.has(x.name) && x.kind !== 'rename').length;
+  const pickRen = p.rows.filter(x => p.picked.has(x.name) && x.kind === 'rename').length;
   $('#btnScGo').disabled = !p.picked.size;
+  // 只改名（不删东西）时按钮不摆成红色：红色等于"要删东西"，会让人以为改名也有损失
+  $('#btnScGo').classList.toggle('danger', pickDel > 0);
+  $('#btnScGo').textContent = !p.picked.size ? '整理选中项'
+    : (pickDel && pickRen ? `整理 ${p.picked.size} 项`
+      : (pickRen ? `改名 ${pickRen} 项` : `清理 ${pickDel} 项`));
 }
 
 async function doStashClean() {
   const p = scPreview;
   if (!p || !p.picked.size) return;
   const names = [...p.picked];
+  const del = p.rows.filter(x => p.picked.has(x.name) && x.kind !== 'rename');
+  const ren = p.rows.filter(x => p.picked.has(x.name) && x.kind === 'rename');
+  const lines = [];
+  if (del.length) lines.push(`${del.length} 个删到回收站（失效 / 重复的快捷方式）`);
+  if (ren.length) lines.push(`${ren.length} 个只去掉编号改名，一个都不会少`);
   const yes = await confirmDialog({
-    icon: '🧹', title: `清理这 ${names.length} 个快捷方式？`,
-    text: '只删收纳文件夹里的快捷方式，程序本身和你桌面上的东西都不动。删到回收站，删前还会备份配置。',
-    okText: '清理', danger: true,
+    icon: '🧹', title: `整理这 ${names.length} 项？`,
+    text: `程序本身和你桌面上的东西都不动。${lines.join('；')}。删之前还会备份配置。`,
+    okText: '整理', danger: del.length > 0,
   });
   if (!yes) return;
   $('#btnScGo').disabled = true;
   let r;
   try { r = await API.stashCleanApply(names); }
-  catch (err) { $('#btnScGo').disabled = false; return toast('bad', '清理失败', (err && err.message) || ''); }
+  catch (err) { $('#btnScGo').disabled = false; return toast('bad', '整理失败', (err && err.message) || ''); }
   $('#btnScGo').disabled = false;
-  if (!r || r.ok === false) return toast('bad', '清理失败', (r && r.msg) || '');
+  if (!r || r.ok === false) return toast('bad', '整理失败', (r && r.msg) || '');
   $('#stashCleanOverlay').hidden = true;
   scPreview = null;
   await refresh();
   refreshClassifySnaps();
   const failed = (r.failed || []).length;
+  const renamed = (r.renamed || []).length;
+  const parts = [];
+  if (r.removed.length) parts.push(`清理 ${r.removed.length} 个`);
+  if (renamed) parts.push(`改名 ${renamed} 个`);
+  if (failed) parts.push(`${failed} 个没成`);
   toast(failed ? 'info' : 'ok',
-    `已清理 ${r.removed.length} 个快捷方式` + (failed ? `，${failed} 个没删成` : ''),
-    failed ? '没删成的那几个还占着文件，关掉占用它的程序再试' : '东西在回收站里，删错了能捞回来');
+    parts.length ? `已${parts.join('、')}` : '没有变化',
+    failed ? '没成的那几个还占着文件，关掉占用它的程序再试' : '删掉的东西在回收站里，删错了能捞回来');
 }
 
 async function restoreSnap(file) {

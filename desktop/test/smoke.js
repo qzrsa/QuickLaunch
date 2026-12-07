@@ -4473,12 +4473,16 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ], { statSync: st2 });
       ok(r10.dead.length === 1 && r10.dead[0].name === 'PiuLink.lnk',
         `★ 只清「目标明确已删」的（实际 ${r10.dead.map(x => x.name).join(' / ')}）`);
-      ok(r10.dup.length === 2 && r10.keep.includes('火绒安全软件.lnk') && r10.keep.includes('星布谷地 (2).lnk'),
+      ok(r10.dup.length === 2 && r10.keep.includes('火绒安全软件.lnk')
+        && r10.dup.every(x => x.keep === '火绒安全软件.lnk'),
         '★★ 同目标多份只留一份，且优先留**不带编号**的那份');
       ok(!r10.dup.some(x => x.name === '星布谷地 (2).lnk'),
         '★★ 只有一份的就算带编号也不删（名字难看≠该删，目标还在就留着）');
-      ok(r10.keep.includes('控制面板 (2).lnk'),
-        '★★ 解析不出目标的一律保留（shell 命名空间，追目标必误判）');
+      // ★ v2.0.32：它没被删，只是被**去掉编号改了个名**（keep 里报的是改名后的名字）
+      ok(!r10.dead.some(x => x.name === '控制面板 (2).lnk')
+        && !r10.dup.some(x => x.name === '控制面板 (2).lnk')
+        && r10.keep.includes('控制面板.lnk'),
+        '★★ 解析不出目标的一律不判失效、不判重复（shell 命名空间，追目标必误判）；最多只去掉编号改名');
       ok(!r10.dead.some(x => x.name === '笔记.txt') && !r10.dup.some(x => x.name === '笔记.txt'),
         '★ 非快捷方式连"失效"都不判（传进来了也忽略）');
 
@@ -4511,6 +4515,71 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
         { name: '火绒安全软件 (2).lnk', target: 'C:\\App\\hr.exe', args: '' },
       ], { statSync: mkStat(['C:\\App\\hr.exe']) }).dup[0].keep === '火绒安全软件.lnk',
         '★★ 组里有干净名字 → 清带编号的，且 keep 必须指向那个干净名字');
+
+      // ⑩c v2.0.32：去编号改名（只改不删）
+      ok(stashclean.copyNo('星布谷地 (3).lnk') === 3 && stashclean.copyNo('星布谷地（12）.lnk') === 12
+        && stashclean.copyNo('星布谷地.lnk') === 0,
+        '认得出副本编号（全角半角都行），没有编号算 0');
+
+      const NEWH = 'G:\\Program Files\\miHoYo Launcher\\launcher.exe';
+      const OLDH = 'G:\\Program Files\\HoYoPlay\\launcher.exe';
+      const GJTOOL = 'D:\\233\\第三方工具\\搞机工具箱11.0.0\\搞机工具箱v11.exe';
+      const stR = mkStat([NEWH, GJTOOL]);
+      const r13 = stashclean.scan([
+        { name: '星布谷地.lnk', target: OLDH, args: '' },
+        { name: '星布谷地 (2).lnk', target: OLDH, args: '' },
+        { name: '星布谷地 (3).lnk', target: NEWH, args: '' },
+        { name: '星布谷地 (4).lnk', target: NEWH, args: '' },
+        { name: '搞机工具箱v11.exe - 快捷方式 (2).lnk', target: GJTOOL, args: '' },
+        { name: '控制面板 (2).lnk', target: '', args: '' },
+        { name: '控制面板.lnk', target: '', args: '' },
+      ], { statSync: stR });
+      ok(r13.rename.some(x => x.name === '星布谷地 (3).lnk' && x.to === '星布谷地.lnk'),
+        `★★ 原件失效被删掉之后，剩下那份带编号的**改回干净名字**（实际 ${r13.rename.map(x => x.name + '→' + x.to).join(', ') || '空'}）`);
+      ok(!r13.rename.some(x => x.name === '星布谷地 (4).lnk'),
+        '★★ 同一个干净名字只给一份（编号小的先拿）：(4) 保留原编号，不能两份都叫星布谷地.lnk');
+      ok(r13.rename.some(x => x.name.startsWith('搞机工具箱v11.exe - 快捷方式')),
+        '★ 唯一入口那份也去掉编号（改名不动文件，所以比删掉安全）');
+      ok(!r13.rename.some(x => x.name === '控制面板 (2).lnk'),
+        '★★ 干净名字被一份"留住"的项占着就不改（控制面板.lnk 还在 → 让路）');
+      ok(r13.keep.includes('星布谷地.lnk') && !r13.keep.includes('星布谷地 (3).lnk'),
+        '★ keep 里报的是改名后的名字（界面照着它显示才不会前后不一致）');
+
+      ok(stashclean.scan([
+        { name: '笔记 (2).lnk', target: 'C:\\App\\x.exe', args: '' },
+        { name: '笔记.lnk', target: 'C:\\App\\x.exe', args: '' },
+      ], { statSync: mkStat(['C:\\App\\x.exe']) }).rename.length === 0,
+        '★ 干净名字本来就在、带编号的又该删 → 不列改名（删掉就完事了）');
+
+      const rows13 = stashclean.toRows(r13);
+      ok(rows13.some(x => x.kind === 'rename' && x.to && x.reason.includes('改名为')),
+        '清单里有「改名」这一档，且写明改成什么');
+
+      // 主进程：先删后改、只 renameSync、目标被占就记失败
+      const applyAt2 = mainSrcC.indexOf("ipcMain.handle('ql:stash:clean-apply'");
+      const applySrc2 = mainSrcC.slice(applyAt2, applyAt2 + 3600);
+      ok(applySrc2.indexOf("for (const row of dels)") < applySrc2.indexOf("for (const row of rens)"),
+        '★★ 先删后改：`星布谷地.lnk` 那份删掉之后，(3) 才腾得出干净名字');
+      ok(/fs\.renameSync\(from, to\)/.test(applySrc2) && /已被占用/.test(applySrc2),
+        '★ 改名走 renameSync，目标名字被占就记失败（不硬覆盖）');
+      ok(/renamed\.push\(\{ from: row\.name, to: row\.to \}\)/.test(applySrc2),
+        '★ 改名结果带回来（界面要说清"改名 N 个"）');
+      ok(/kind === 'dead' \|\| x\.kind === 'dup'/.test(applySrc2),
+        '★ 删除只取 dead/dup，改名那档**绝不进删除循环**');
+
+      // 界面
+      const htmlR = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+      const cssR = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+      const appR = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+      ok(/\.gsrc\.ren/.test(cssR), '「改名」标记有独立配色（不能跟"失效"一样红，那会让人以为要删东西）');
+      ok(/kind === 'rename'/.test(appR) && /改名/.test(appR),
+        '渲染层认得出「改名」这一档');
+      ok(/pickRen/.test(appR) && /只去掉编号改名/.test(appR),
+        '★ 确认框写清"多少个只改名、一个都不会少"（别让人以为全都要删）');
+      ok(/id="btnScGo">整理选中项</.test(htmlR),
+        '按钮文案从"清理"改成"整理"（这一档不再只是删；★「清理无效项」那个弹窗的按钮不受影响）');
+      ok(/id="btnStashClean">整理…</.test(htmlR),
+        '设置里的入口也叫「整理…」（跟弹窗里的动作一致）');
 
       // ⑪ 两个 IPC：扫 / 执行，且执行前重扫、先备份、走回收站
       const htmlSm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');

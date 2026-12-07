@@ -15,6 +15,11 @@
  *           整组都是 `(2)`、`(3)`（原件已被删/已失效）就一条都不动：删下去只剩一个带编号的，
  *           既没变干净，又少了一个入口。
  *
+ * 另有一类**只改名、不删**（v2.0.32）：
+ *   rename —— 保留下来的项名字里带 `(n)`，而"去掉编号"的那个名字已经空得出来
+ *             （不存在，或占用它的那份这次会被删）→ 改回干净名字。
+ *             `星布谷地 (3).lnk` → `星布谷地.lnk`：一样看不到编号，但入口一个都不丢。
+ *
  * ★★ 判据只认 `.lnk` / `.url`，别的一概不动：
  *   用户桌面上的文本文档、图片、自编译 exe 也可能撞名，但它们内容不同，
  *   合并就是丢数据。`pickName` 那边同理。
@@ -44,6 +49,14 @@ function baseNameOf(name) {
 
 function normKey(s) {
   return String(s || '').replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase().trim();
+}
+
+/** `名字 (3).lnk` → 3；不带编号 → 0。（同一个干净名字多个候选时，编号小的先拿） */
+function copyNo(name) {
+  const s = String(name || '');
+  const ext = path.extname(s);
+  const m = s.slice(0, s.length - ext.length).match(/[（(]\s*(\d+)\s*[)）]\s*$/);
+  return m ? Number(m[1]) : 0;
 }
 
 /** 一项的「身份」：同一个目标 + 同一组参数 = 同一个快捷方式。 */
@@ -82,9 +95,10 @@ function isGone(target, statSync) {
  *        ★ 调用方应当只传 `isCleanable` 为真的项，少传了也只是少清。
  * @param {Function} [o.statSync]  注入的 stat
  * @returns {{
- *   dead: {name:string,target:string,reason:string}[],
- *   dup:  {name:string,target:string,keep:string}[],
- *   keep: string[]
+ *   dead:   {name:string,target:string,reason:string}[],
+ *   dup:    {name:string,target:string,keep:string}[],
+ *   rename: {name:string,to:string,no:number,target:string}[],
+ *   keep:   string[]    ← 已经是改名后的名字
  * }}
  */
 function scan(entries, o = {}) {
@@ -132,12 +146,47 @@ function scan(entries, o = {}) {
     }
   }
 
-  return { dead, dup, keep };
+  // 去编号改名（v2.0.32）：让保留下来的项**尽量恢复干净名字**，而不是删掉它们。
+  //   ① 只动「保留下来的、名字带编号」的项；
+  //   ② 去编号后的名字必须真的空得出来 —— 现在不存在，或者占用它的那份正好在
+  //      这次的 dead / dup 里（先删后改，删完就空出来了）；
+  //   ③ 同一个干净名字有多个候选时，只让**编号最小的**那份改名，其余保留原编号
+  //      —— 名字必须唯一，不可能两份都叫一个名字。
+  const taken = new Set();
+  for (const e of list) taken.add(String(e.name).toLowerCase());
+  const willFree = new Set();
+  for (const d of dead) willFree.add(String(d.name).toLowerCase());
+  for (const d of dup) willFree.add(String(d.name).toLowerCase());
+
+  const byName = new Map();
+  for (const e of list) byName.set(e.name, e);
+
+  const cands = [];
+  for (const n of keep) {
+    if (pref(n) !== 1) continue;                       // 不带编号，没什么可改
+    const to = baseNameOf(n);
+    if (!to || to.toLowerCase() === String(n).toLowerCase()) continue;
+    const key = to.toLowerCase();
+    if (taken.has(key) && !willFree.has(key)) continue; // 那个名字还被一份"留住"的项占着
+    cands.push({ name: n, to, no: copyNo(n), target: (byName.get(n) || {}).target || '' });
+  }
+  cands.sort((a, b) => (a.no - b.no) || (a.name.length - b.name.length) || (a.name < b.name ? -1 : 1));
+  const rename = [];
+  const claimed = new Set();
+  for (const c of cands) {
+    const key = c.to.toLowerCase();
+    if (claimed.has(key)) continue;                    // 已经有一份拿到这个名字了
+    claimed.add(key);
+    rename.push(c);
+  }
+
+  const renamedTo = new Map(rename.map(c => [c.name, c.to]));
+  return { dead, dup, rename, keep: keep.map(n => renamedTo.get(n) || n) };
 }
 
 /**
- * 拼一份给人看的清单。主进程按它渲染弹窗、也按它执行删除。
- * @returns {Array<{name, kind:'dead'|'dup', reason, keep?, level:'certain'}>}
+ * 拼一份给人看的清单。主进程按它渲染弹窗、也按它执行。
+ * @returns {Array<{name, kind:'dead'|'dup'|'rename', reason, keep?, to?, level:'certain'}>}
  */
 function toRows(result) {
   const rows = [];
@@ -147,7 +196,10 @@ function toRows(result) {
   for (const d of (result && result.dup) || []) {
     rows.push({ name: d.name, kind: 'dup', reason: `与 ${d.keep} 指向同一个程序`, keep: d.keep, level: 'certain' });
   }
+  for (const d of (result && result.rename) || []) {
+    rows.push({ name: d.name, kind: 'rename', to: d.to, reason: `去掉编号，改名为「${d.to}」`, level: 'certain' });
+  }
   return rows;
 }
 
-module.exports = { scan, toRows, isGone, isCleanable, baseNameOf, linkKey, COPY_SUFFIX };
+module.exports = { scan, toRows, isGone, isCleanable, baseNameOf, linkKey, copyNo, COPY_SUFFIX };

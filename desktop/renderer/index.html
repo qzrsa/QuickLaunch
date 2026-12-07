@@ -490,10 +490,10 @@
             </div>
             <div class="act-row">
               <div class="act-txt">
-                <div class="act-t">整理收纳目录</div>
-                <div class="act-d">收纳文件夹里会有两类垃圾：软件卸载后留下的死链快捷方式，以及同一个程序被重复收纳攒出的 <code>名字 (2).lnk</code>、<code>(3).lnk</code>。列出来后勾选清理，删走回收站、删前备份</div>
-              </div>
-              <button class="btn sm" id="btnStashClean">检查…</button>
+              <div class="act-t">整理收纳目录</div>
+              <div class="act-d">收纳文件夹里会有两类垃圾：软件卸载后留下的死链快捷方式，以及同一个程序被重复收纳攒出的 <code>名字 (2).lnk</code>、<code>(3).lnk</code>。列出来后勾选处理：失效与重复的删走回收站，带编号但还留着的<b>只去掉编号改名</b>（一个入口都不丢），删前备份</div>
+            </div>
+            <button class="btn sm" id="btnStashClean">整理…</button>
             </div>
           </div>
         </section>
@@ -717,7 +717,7 @@
       <div class="prune-bar">
         <button class="btn sm" id="btnScAll">全选建议项</button>
         <button class="btn sm" id="btnScNone">全不选</button>
-        <span class="muted-note">删的是收纳文件夹里的快捷方式，走回收站还能捞回来；解析不出目标的（如「控制面板」）一律不列</span>
+        <span class="muted-note">「失效」「重复」删到回收站还能捞回来；「改名」只是去掉 <code>(2)</code> 编号，文件不动</span>
       </div>
       <div class="scan-list" id="scList"></div>
     </div>
@@ -725,7 +725,7 @@
       <span id="scCount" class="muted-note">已选 0 项</span>
       <div class="spacer"></div>
       <button class="btn sm" data-close>取消</button>
-      <button class="btn danger sm" id="btnScGo">清理选中项</button>
+      <button class="btn danger sm" id="btnScGo">整理选中项</button>
     </div>
   </div>
 </div>
