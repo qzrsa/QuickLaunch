@@ -2061,6 +2061,7 @@ async function openStashClean() {
 
   scPreview = { rows: r.rows, dir: r.dir, total: r.total, picked: new Set(r.rows.map(x => x.name)) };
   renderScList();
+  $('#setOverlay').hidden = true;    // 与「清理无效项」「整理…」一致：从设置进来就关设置，弹窗独占
   $('#stashCleanOverlay').hidden = false;
 }
 
