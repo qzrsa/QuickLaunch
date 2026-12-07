@@ -647,10 +647,11 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '★ ql:import 与桌面同步共用 finalizeImport（提图标/落组只有一份）');
     ok(/desktopWatch: false/.test(dwStore) && /desktopWatchAll: false/.test(dwStore),
       '★ 默认关闭：desktopWatch / desktopWatchAll 都是 false');
-    ok(/desktopWatch && !ANY_PROBE\) startDesktopWatch/.test(dwMain),
-      '★ 启动时按设置开监控，探针跳过（离线可重复）');
-    ok(/'desktopWatch' in patch/.test(dwMain) && /stopDesktopWatch\(\);/.test(dwMain),
-      '★ 设置保存时启停监控 + 退出时停监控');
+    // ★ v2.0.33：同一个 tick 也服务「收纳目录新条目」，所以两个开关任一开着都要跑
+    ok(/\(cfg\.settings\.desktopWatch \|\| cfg\.settings\.stashAutoSync !== false\) && !ANY_PROBE\) startDesktopWatch/.test(dwMain),
+      '★ 启动时按设置开监控（桌面同步 或 启动自动对账任一开着），探针跳过（离线可重复）');
+    ok(/'desktopWatch' in patch \|\| 'stashAutoSync' in patch/.test(dwMain) && /stopDesktopWatch\(\);/.test(dwMain),
+      '★ 设置保存时启停监控（两个开关都算）+ 退出时停监控');
     ok(/id="sDesktopWatch"/.test(dwHtml) && /id="sDesktopWatchAll"/.test(dwHtml),
       '设置面板有「桌面新增图标自动同步」+「同步所有文件」两个开关');
     ok(/sDesktopWatch'\)\.checked/.test(dwJs) && /sDesktopWatchAll'\)\.checked/.test(dwJs)
@@ -4301,7 +4302,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       ok(/\$\{r\.sharedCount\} 项（也能一起收）/.test(appSrcS),
         '界面文案说清「公共桌面这几项也能一起收」（不是"搬不动"）');
       const watchAt = mainSrcC.indexOf('async function desktopWatchTick');
-      const watchSrc = mainSrcC.slice(watchAt, watchAt + 3000);
+      const watchSrc = mainSrcC.slice(watchAt, watchAt + 4200);
       ok(watchSrc.indexOf('desktopStashNew') < watchSrc.indexOf('importer.buildItems'),
         '★ 判断排在原「只导入不搬」分支之前（否则文件已经被导入、桌面还留着）');
       ok(/desktopStashNew: \$\('#sDesktopStashNew'\)\.checked/.test(appSrcS)

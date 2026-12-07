@@ -1399,6 +1399,7 @@ async function rehomeToStash(cfg, fromPaths) {
   if (!Array.isArray(cfg.settings.stashIds)) cfg.settings.stashIds = [];
   const known = new Set(cfg.settings.stashIds);
   let n = 0;
+  let marked = 0;   // ★ 只打标记、没挪项的那种也要落盘（见下面的 save 条件）
   for (const grp of cfg.groups) {
     if (!grp.items || !grp.items.length) continue;
     for (let i = grp.items.length - 1; i >= 0; i--) {
@@ -1415,10 +1416,13 @@ async function rehomeToStash(cfg, fromPaths) {
         dst.items.unshift(it);
         n++;
       }
-      if (!known.has(it.id)) { known.add(it.id); cfg.settings.stashIds.push(it.id); }
+      if (!known.has(it.id)) { known.add(it.id); cfg.settings.stashIds.push(it.id); marked++; }
     }
   }
-  if (n) store.save(cfg);
+  /* ★★ 落盘条件不能只看 `n`（挪了几项）。v2.0.33 之后**绝大多数情况 `n` 都是 0** ——
+     项本来就在分类组里，这次只是补个来源标记；只判 `n` 就等于把标记丢了：
+     刚收纳完「桌面收纳」一栏里看不到那些"早就在启动器里"的项，要等下次启动对账才补回来。 */
+  if (n || marked) store.save(cfg);
   return n;
 }
 
@@ -1806,14 +1810,17 @@ async function desktopWatchTick() {
   if (!found.length) return;
 
   const cfg = store.load();
+  const deskOn = !!cfg.settings.desktopWatch;    // 桌面两处受它管；收纳目录不受
   const all = !!cfg.settings.desktopWatchAll;
   const stashNew = !!cfg.settings.desktopStashNew;
 
   // ★ 分规则过滤。收纳目录里新出现的东西**只补索引**（文件本来就在收纳目录，
   //   不需要搬），所以不受「接管桌面」开关影响 —— 那开关管的是"桌面上的要不要搬走"。
+  // ★★ 也**不受「桌面新增图标自动同步」开关影响**：那个开关管的是"桌面上的新图标收不收"，
+  //   而收纳目录的轮询属于「启动自动对账」这条线（关掉桌面同步的人照样希望拖进收纳夹能被发现）。
   const pass = found.filter(x => (x.where === 'stash'
     ? stash.shouldStash(x.name)
-    : desktopwatch.shouldSync(x.name, { all, stash: stashNew, isDir: x.isDir })));
+    : (deskOn && desktopwatch.shouldSync(x.name, { all, stash: stashNew, isDir: x.isDir }))));
   if (!pass.length) return;
 
   // ① 收纳目录里新出现的（手动拖进去的、别处复制进来的）→ 只补索引，记 stashIds
@@ -2585,8 +2592,10 @@ function registerIpc() {
       if (!r.ok) out.ok = false, out.msg = r.msg;
     }
     // 桌面自动同步开关改了 → 立刻启停监控（desktopWatchAll 只是过滤档位，tick 里实时读，不用动）
-    if ('desktopWatch' in patch) {
-      if (cfg.settings.desktopWatch) startDesktopWatch();
+    if ('desktopWatch' in patch || 'stashAutoSync' in patch) {
+      // ★★ v2.0.33：轮询同时服务两件事 —— 「桌面新图标自动同步」与「收纳目录新条目」。
+      //   所以只要**任一**开着就得跑；关掉桌面同步不该顺手把收纳目录的发现能力也关掉。
+      if (cfg.settings.desktopWatch || cfg.settings.stashAutoSync !== false) startDesktopWatch();
       else stopDesktopWatch();
     }
     // 更新源/自动检查改了 → 立刻推一份新快照，免得界面上还留着按旧设置算出来的状态
@@ -2815,7 +2824,10 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     // 桌面新增图标自动同步：按设置启动监控（默认关）。探针必须离线可重复，跳过。
-    if (cfg.settings.desktopWatch && !ANY_PROBE) startDesktopWatch();
+    // ★★ v2.0.33：同一个 tick 还负责「收纳目录里新出现的条目」，所以「启动自动对账」开着时
+    //   也要跑（关掉桌面同步的人照样希望往收纳夹里拖东西能被发现）。桌面那半由 tick 里的
+    //   `deskOn` 决定要不要处理，不会因为这里启动了监控就偷偷导入桌面新图标。
+    if ((cfg.settings.desktopWatch || cfg.settings.stashAutoSync !== false) && !ANY_PROBE) startDesktopWatch();
 
     /* 启动自动对账（v2.0.33，默认开）：把「磁盘上有、启动器不认识」的补进去。
        ★ 不跟 desktopWatch 绑：轮询只看得见"变化"，而"程序关着时放进收纳文件夹的"
