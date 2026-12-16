@@ -18,6 +18,11 @@ const OFFICIAL_NAME = '官方规则表（GitHub）';
 const MAX_TABLES = 20;
 const MAX_NAME = 60;
 
+/** 表的内容格式：rules（关键词表）｜ steam（Steam 游戏库，v2.0.35）。 */
+const STEAM_FORMAT = 'steam-games';
+/** 名字精确匹配时，归一化后短于这个长度的游戏名不参与（`V` / `140` / `Sin` 这类会误伤路径片段）。 */
+const STEAM_NAME_MIN = 4;
+
 const KIND_LABEL = { github: '官方 GitHub', url: '网络', file: '本地' };
 
 /** 去掉首尾空白并截断到 60 字。 */
@@ -50,6 +55,7 @@ function officialTable(officialUrl) {
     kind: 'github',
     source: String(officialUrl || '').trim(),
     enabled: true,
+    format: 'rules',
   };
 }
 
@@ -91,6 +97,7 @@ function normalizeTables(list, officialUrl) {
       kind,
       source,
       enabled: t.enabled !== false,
+      format: t.format === 'steam' ? 'steam' : 'rules',
     });
   }
   return out;
@@ -116,13 +123,67 @@ function makeTableId(existing, now) {
   return id;
 }
 
-/** 解析一张规则表内容（复用 classify.parseRules 的唯一实现）。 */
+/**
+ * 解析一张表内容（复用 classify.parseRules 解析关键词表；Steam 游戏库单独解析）。
+ * 支持两种格式：
+ *   ① 关键词表：{ version?, rules: [{ group, icon?, match: [...] }] }
+ *   ② Steam 游戏库：{ version?, updated?, games: { "appid": "游戏名", ... } }
+ *      （带 "format":"steam-games" 或仅有 games 对象时按 Steam 库识别）
+ * 返回结果统一带 format = 'rules' | 'steam'；Steam 库额外带 appids / names 两个 Set（已归一化，
+ * 供 classify.matchSteam 做精确匹配）。不合法返回 null。
+ */
 function parseTable(text) {
+  let o;
+  try { o = JSON.parse(String(text || '')); } catch { return null; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const looksSteam = o.format === STEAM_FORMAT
+    || (o.games && typeof o.games === 'object' && !Array.isArray(o.games) && !Array.isArray(o.rules));
+  if (looksSteam) return parseSteamObject(o);
+  const r = classify.parseRules(String(text || ''));
+  if (!r) return null;
+  r.format = 'rules';
+  return r;
+}
+
+/** 解析 Steam 游戏库（appid → 游戏名）。至少一条有效记录才算合法。 */
+function parseSteamObject(o) {
+  const games = o && o.games;
+  if (!games || typeof games !== 'object' || Array.isArray(games)) return null;
+  const entries = Object.entries(games);
+  if (!entries.length) return null;
+  const appids = new Set();
+  const names = new Set();
+  let count = 0;
+  for (const [k, v] of entries) {
+    const appid = String(k).trim();
+    const label = String(v == null ? '' : v).trim();
+    if (!/^\d+$/.test(appid) || !label) continue;
+    count++;
+    appids.add(appid);
+    const norm = classify.normGameName(label);
+    if (classify.usableGameName(label)) names.add(norm);
+  }
+  if (!count) return null;
+  return {
+    format: 'steam',
+    version: Number(o.version) || 0,
+    updated: typeof o.updated === 'string' ? o.updated.slice(0, 40) : '',
+    count,
+    appids,
+    names,
+  };
+}
+
+/** 兼容旧调用：只解析关键词表（不识别 Steam 库）。 */
+function parseRulesOnly(text) {
   return classify.parseRules(text);
 }
 
-/** 单张表内容的统计（给列表显示「N 组 / M 个关键词」）。 */
+/** 单张表内容的统计（给列表显示「N 组 / M 个关键词」或「N 个游戏」）。 */
 function statsOf(parsed) {
+  if (parsed && parsed.format === 'steam') {
+    return { groupCount: 0, termCount: 0, steamCount: Number(parsed.count) || 0 };
+  }
   const rules = (parsed && Array.isArray(parsed.rules)) ? parsed.rules : [];
   const groups = new Set();
   let terms = 0;
@@ -131,19 +192,31 @@ function statsOf(parsed) {
     groups.add(r.group);
     if (Array.isArray(r.match)) terms += r.match.length;
   }
-  return { groupCount: groups.size, termCount: terms };
+  return { groupCount: groups.size, termCount: terms, steamCount: 0 };
 }
 
 /**
- * 合并若干张已解析的表 → 一张 classify 引擎能吃的规则表。
- * ★ 顺序就是优先级：靠前的表先匹配（调用方按列表顺序传 parts）。
- * 空表/坏表跳过；全部没有内容时返回 { version: 0, rules: [] }（引擎照常只走确定性规则）。
+ * 合并若干张已解析的表 → classify 引擎能吃的规则对象。
+ *   - 关键词表：按传入顺序拼进 rules（顺序就是优先级，靠前的先命中）
+ *   - Steam 游戏库表：合并成一个 steam 索引（appid / 名字两个 Set 取并集；命中统一归「游戏」）
+ *   - 空表/坏表跳过；全部没有内容时返回 { version: 0, rules: [] }
  */
 function mergeRules(parts) {
   const rules = [];
   let version = 0;
+  let steam = null;
   for (const p of (parts || [])) {
-    if (!p || !Array.isArray(p.rules)) continue;
+    if (!p) continue;
+    if (p.format === 'steam') {
+      if (!steam) steam = { appids: new Set(), names: new Set(), count: 0 };
+      for (const a of p.appids || []) steam.appids.add(a);
+      for (const n of p.names || []) steam.names.add(n);
+      steam.count += Number(p.count) || 0;
+      const v = Number(p.version) || 0;
+      if (v > version) version = v;
+      continue;
+    }
+    if (!Array.isArray(p.rules)) continue;
     const v = Number(p.version) || 0;
     if (v > version) version = v;
     for (const r of p.rules) {
@@ -151,11 +224,14 @@ function mergeRules(parts) {
       rules.push({ group: r.group, icon: r.icon || '📦', match: r.match.slice() });
     }
   }
-  return { version, rules };
+  const out = { version, rules };
+  if (steam) out.steam = steam;
+  return out;
 }
 
 module.exports = {
   OFFICIAL_ID, OFFICIAL_NAME, MAX_TABLES, MAX_NAME, KIND_LABEL,
+  STEAM_FORMAT, STEAM_NAME_MIN,
   cleanName, tableNameFromSource, officialTable, normalizeTables,
-  validateSource, makeTableId, parseTable, statsOf, mergeRules,
+  validateSource, makeTableId, parseTable, parseRulesOnly, parseSteamObject, statsOf, mergeRules,
 };

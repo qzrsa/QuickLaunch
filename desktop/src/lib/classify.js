@@ -80,6 +80,84 @@ const SYS_MENU_DIR = /\/start menu\/programs\/(?:[^/]+\/)*(accessories|administr
      `mailto:` / `ms-settings:` / `vscode://` 之类同样不是网址，但它们不是游戏。 */
 const GAME_PROTO = /^(?:steam|uplay|ubisoft|origin2?|epic|com\.epicgames\.launcher|battlenet|blizzard|goggalaxy|gog|rockstar|eadesktop|wegame|fevergames|xbox|ms-gamingoverlay|hoyoplay|hoyoverse|playstation|nintendo|ea):\/\//i;
 
+/* ★ v2.0.35：Steam 游戏库表（apps 表）的匹配。数据是 `games: { appid: 名称 }`，
+   两种都支持：
+     ① 按 appid：`steam://rungameid/<id>`，或启动参数里的 `-applaunch <id>`
+     ② 按名字：启动项路径里的文件名 / 目录名（或显示名）与 Steam 游戏名
+        **归一化后精确相等**（转小写、NFKC、去标点/空白/™®）才归「游戏」
+   ★ 不做子串包含 —— 21 万条名字里大量短名（`V` / `140` / `Sin` / `Rip`…），
+     子串会大面积误伤。归一化后长度 < 4 的名字直接不参与名字匹配（只留 appid）。
+   ★ 只有「有辨识度」的名字才进名字索引（见 usableGameName）：Steam 名单里混着大量
+     单个通用英文词（Games / Data / Test / Notes / Chrome / Edge / Word / Steam …，
+     甚至 `G.A.M.E.S` 这种归一化后也等于 games），拿它们去比路径目录名会把
+     `D:\Games`、`C:\...\Chrome\`、`D:\MyTools\notes.exe` 判成游戏。
+     所以名字索引只收**多词**（含空格/连字符/冒号等，且存在长度≥2的词：Dota 2 /
+     Counter-Strike 2 / Black Myth: Wukong）或**非 ASCII**（中文/日文名，≥3 字）。
+     纯单个英文词（Terraria / Hades / Rust）不靠名字认 —— 它们装在 `steamapps\common`
+     或 `\Games\` 下，关键词表/路径规则本来就能认出来，且 appid 匹配仍然覆盖 steam:// 链接。
+   ★ 它在关键词表之前跑：Steam 库是「确定性名单」，比泛化关键词更准。 */
+const STEAM_NAME_MIN = 4;
+
+/** 游戏名 / 路径片段的归一化：全角→半角、转小写、只留字母与数字（Unicode）。 */
+function normGameName(s) {
+  return String(s == null ? '' : s).normalize('NFKC').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/** 这条 Steam 游戏名是否「有辨识度」、值得进名字索引（避免通用单词撞路径片段，见上）。 */
+function usableGameName(label) {
+  const s = String(label == null ? '' : label).normalize('NFKC').trim();
+  if (!s) return false;
+  const norm = normGameName(s);
+  if (norm.length < STEAM_NAME_MIN) return false;
+  // 中文 / 日文 / 俄文等非 ASCII 字母（去掉标点/商标符再看）：≥3 字就够有辨识度
+  if (/[^\x00-\x7F]/.test(s.replace(/[\p{P}\p{S}]/gu, ''))) return norm.length >= 3;
+  // 纯 ASCII：要求多词，避免 Games / Data / Test / Notes / Chrome / Edge / G.A.M.E.S 这类通用词
+  const tokens = s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return tokens.length >= 2 && tokens.some(t => t.length >= 2);
+}
+
+/** 启动项是否命中 Steam 游戏库（steam = mergeRules 合并出来的索引）。 */
+function matchSteam(item, steam) {
+  if (!item || !steam) return false;
+  const raw = String(item.path || '').trim();
+  const args = String(item.args || '');
+  // ① appid：steam://rungameid/570、steam://run/570、steam://launch/570；参数 -applaunch 570
+  if (steam.appids && steam.appids.size) {
+    const m = /^steam:\/\/(?:rungameid|run|launch)\/(\d+)/i.exec(raw);
+    if (m && steam.appids.has(m[1])) return true;
+    if (args) {
+      const re = /(?:^|\s)-applaunch\s+(\d+)(?=\s|$)/gi;
+      let mm;
+      while ((mm = re.exec(args))) {
+        if (steam.appids.has(mm[1])) return true;
+      }
+    }
+  }
+  // ② 名字：路径片段（末段文件名去扩展名再试一次）+ 启动项显示名
+  if (steam.names && steam.names.size) {
+    const test = s => {
+      const n = normGameName(s);
+      return !!n && steam.names.has(n);
+    };
+    if (raw) {
+      const segs = raw.replace(/\\/g, '/').split('/');
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i];
+        if (!seg || /^[a-zA-Z]:$/.test(seg)) continue;
+        if (test(seg)) return true;
+        if (i === segs.length - 1) {
+          const noExt = seg.replace(/\.[a-zA-Z0-9]{1,8}$/, '');
+          if (noExt !== seg && test(noExt)) return true;
+        }
+      }
+    }
+    const nm = String(item.name || '').replace(/\.(?:lnk|url)$/i, '');
+    if (test(nm)) return true;
+  }
+  return false;
+}
+
 /* 文档类文件：扩展名是确定性信号（和路径无关），txt/ini/word/markdown/pdf/办公表格 等归「文本文档」。
    与「系统工具」同级，都是不用猜的硬规则。 */
 const DOC_GROUP = { name: '文本文档', icon: '📄' };
@@ -185,6 +263,9 @@ function classifyItem(item, rules) {
   // 4.6) Windows 开始菜单的系统文件夹（附件 / 管理工具 / 系统工具 / 轻松使用 / Windows PowerShell）
   if (SYS_MENU_DIR.test(p)) return SYS_GROUP;
 
+  // 4.7) Steam 游戏库表（v2.0.35）：按 appid 或名字精确匹配 → 游戏
+  if (rules && rules.steam && matchSteam(item, rules.steam)) return GAME_GROUP;
+
   // 5) 关键词表（顺序即优先级，命中第一个就停）
   const list = (rules && Array.isArray(rules.rules)) ? rules.rules : [];
   for (const r of list) {
@@ -236,6 +317,6 @@ function computeMoves(groups, rules, defaultIds) {
 
 module.exports = {
   BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE,
-  SOFTWARE_GROUP, GAME_GROUP, GAME_PROTO,
-  parseRules, builtinRules, classifyItem, matchPath, computeMoves,
+  SOFTWARE_GROUP, GAME_GROUP, GAME_PROTO, STEAM_NAME_MIN,
+  parseRules, builtinRules, classifyItem, matchPath, computeMoves, normGameName, usableGameName, matchSteam,
 };

@@ -1245,6 +1245,7 @@ body.card-dragging.card-drag-no-trash #editBar { opacity: .3; pointer-events: no
 }
 .rule-tag.official { background: var(--accent-soft); color: var(--accent); }
 .rule-tag.file { background: var(--warn-soft); color: var(--warn); }
+.rule-tag.steam { background: var(--accent-soft); color: var(--accent); }
 .rule-src { margin-top: 2px; font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rule-meta { margin-top: 2px; font-size: 11px; color: var(--text-2); }
 .rule-err { margin-top: 3px; font-size: 11px; color: var(--danger); }

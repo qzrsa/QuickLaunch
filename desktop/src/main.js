@@ -536,15 +536,22 @@ function sendToPathsFromArgs(argv) {
 /** 官方分类表：放仓库 main 分支的 classify.json，改表 push 即生效，不用发版。
  *  ★ 走 raw.githubusercontent.com（不是 release 资产），因为分类规则更新频繁、不该绑版本。
  *  ★ v2.0.34：规则表改成**多表** —— 这一条只是「官方默认表」的地址；
- *    用户还能在「分类规则表」窗口里加第三方网络表 / 本地 JSON 文件，逐张启用或关闭。 */
+ *    用户还能在「分类规则表」窗口里加第三方网络表 / 本地 JSON 文件，逐张启用或关闭。
+ *  ★ v2.0.35：除关键词表外，还支持 **Steam 游戏库表**（{ games: { appid: 名称 } }）：
+ *    体积大（全量 6 MB），单独给 16 MB 上限；启动自动刷新按 24 小时 TTL，避免每次启动都拉 6 MB。 */
 const CLASSIFY_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json';
 const CLASSIFY_MAX_BYTES = 256 * 1024;
+const STEAM_MAX_BYTES = 16 * 1024 * 1024;
+const STEAM_REFRESH_TTL = 24 * 60 * 60 * 1000;
 
 // 内存里的规则（= 已启用各表按顺序合并后的结果）：先内置兜底，读到缓存/云端再替换。
 let classifyRules = classify.builtinRules();
 
-// 每张表的加载状态（只在内存里，不落配置）：{ version, groupCount, termCount, fetchedAt, error, fetchError }
+// 每张表的加载状态（只在内存里，不落配置）：{ format, version, ..., fetchedAt, error, fetchError }
 const ruleTableStatus = new Map();
+
+// 解析结果缓存（按 文件|mtime|size 命中）：Steam 6 MB 表不会每次重建都重读重解析
+const tableContentCache = new Map();
 
 function rulesDir() {
   return path.join(dataLocation.dir, 'rules');
@@ -569,13 +576,36 @@ function currentRuleTables(cfg) {
   return rulesets.normalizeTables((c.settings || {}).ruleTables, CLASSIFY_URL);
 }
 
-function readCacheFile(p) {
+/** 解析一张表文本：识别关键词表 / Steam 游戏库，并按格式校验大小上限。 */
+function parseTableText(text) {
+  const bytes = Buffer.byteLength(String(text || ''), 'utf8');
+  const parsed = rulesets.parseTable(text);
+  if (!parsed) return { ok: false, error: '内容不是合法的规则表或 Steam 游戏库 JSON' };
+  if (parsed.format === 'rules' && bytes > CLASSIFY_MAX_BYTES) {
+    return { ok: false, error: '规则表超过 256 KB（可拆成多张表；Steam 游戏库上限 16 MB）' };
+  }
+  return { ok: true, parsed };
+}
+
+/** 读一个文件并解析成表（带 mtime+size 缓存：Steam 表不会每次重建都重读重解析）。 */
+function readParsedFile(id, file, opts = {}) {
   try {
-    const st = fs.statSync(p);
-    const parsed = classify.parseRules(fs.readFileSync(p, 'utf8'));
-    if (parsed) return { parsed, from: p, fetchedAt: st.mtimeMs };
-    return { parsed: null, error: '缓存内容不是合法的规则表' };
-  } catch { return { parsed: null, error: '' }; }
+    const st = fs.statSync(file);
+    if (!st.isFile()) return { parsed: null, error: opts.notFile || '' };
+    if (st.size > STEAM_MAX_BYTES) return { parsed: null, error: '文件超过 16 MB' };
+    const stamp = `${file}|${st.mtimeMs}|${st.size}`;
+    const hit = tableContentCache.get(id);
+    if (hit && hit.stamp === stamp && hit.parsed) {
+      return { parsed: hit.parsed, from: file, fetchedAt: st.mtimeMs };
+    }
+    const text = fs.readFileSync(file, 'utf8');
+    const r = parseTableText(text);
+    if (!r.ok) return { parsed: null, error: r.error };
+    tableContentCache.set(id, { stamp, parsed: r.parsed });
+    return { parsed: r.parsed, from: file, fetchedAt: st.mtimeMs };
+  } catch {
+    return { parsed: null, error: opts.missing || '' };
+  }
 }
 
 /**
@@ -585,43 +615,36 @@ function readCacheFile(p) {
  */
 function readTableContent(t) {
   if (t.kind === 'file') {
-    const fallback = () => {
-      const c = readCacheFile(tableCachePath(t.id));
-      return c.parsed ? c : { parsed: null, error: c.error || '本地文件还没读到过' };
-    };
-    try {
-      const st = fs.statSync(t.source);
-      if (!st.isFile()) return Object.assign(fallback(), { error: '本地路径不是文件' });
-      if (st.size > CLASSIFY_MAX_BYTES) return Object.assign(fallback(), { error: '文件超过 256 KB' });
-      const parsed = classify.parseRules(fs.readFileSync(t.source, 'utf8'));
-      if (parsed) return { parsed, from: t.source, fetchedAt: st.mtimeMs };
-      return Object.assign(fallback(), { error: '内容不是合法的规则表 JSON' });
-    } catch (e) {
-      return Object.assign(fallback(), { error: '本地文件读取失败：' + e.message });
-    }
+    const live = readParsedFile(t.id, t.source, { notFile: '本地路径不是文件', missing: '本地文件读取失败' });
+    if (live.parsed) return live;
+    const cached = readParsedFile(t.id, tableCachePath(t.id));
+    if (cached.parsed) return Object.assign(cached, { error: live.error || cached.error || '' });
+    return { parsed: null, error: live.error || cached.error || '本地文件还没读到过' };
   }
-  const cached = readCacheFile(tableCachePath(t.id));
+  const cached = readParsedFile(t.id, tableCachePath(t.id));
   if (cached.parsed) return cached;
   if (t.id === rulesets.OFFICIAL_ID) {
-    const legacy = readCacheFile(legacyClassifyCachePath());
+    const legacy = readParsedFile(t.id, legacyClassifyCachePath());
     if (legacy.parsed) return legacy;
     return { parsed: classify.builtinRules(), from: 'builtin', fetchedAt: 0 };
   }
   return { parsed: null, error: cached.error || '尚未拉取' };
 }
 
-function writeTableCache(id, parsed) {
+/** 把校验通过的原文本写进缓存（Steam 游戏库原样保存，读时按格式自动识别）。 */
+function writeTableCache(id, text) {
   try {
     fs.mkdirSync(rulesDir(), { recursive: true });
-    fs.writeFileSync(tableCachePath(id),
-      JSON.stringify({ schema: 1, version: parsed.version, rules: parsed.rules }, null, 2), 'utf8');
+    fs.writeFileSync(tableCachePath(id), String(text), 'utf8');
+    tableContentCache.delete(id);
     return true;
   } catch { return false; }
 }
 
 /**
  * 按当前「已启用」的规则表重建内存规则（官方表读不到缓存时用内置表兜底）。
- * ★ 禁用某张表 = 它的关键词整张不参与匹配；全部关掉时只剩确定性规则（类型/扩展名/路径）。
+ * ★ 禁用某张表 = 整张不读盘不解析（Steam 6 MB 表关闭后不占内存）也不参与匹配；
+ *   全部关掉时只剩确定性规则（类型 / 扩展名 / 路径）。
  */
 function rebuildClassifyRules(cfg) {
   const c = cfg || store.load();
@@ -631,17 +654,27 @@ function rebuildClassifyRules(cfg) {
   for (const t of tables) {
     seen.add(t.id);
     const prev = ruleTableStatus.get(t.id);
+    if (!t.enabled) {
+      ruleTableStatus.set(t.id, prev ? Object.assign({}, prev) : {
+        format: t.format || 'rules', version: 0, groupCount: 0, termCount: 0, steamCount: 0,
+        dataUpdated: '', fetchedAt: 0, error: '', fetchError: '',
+      });
+      continue;
+    }
     const r = readTableContent(t);
     const st = rulesets.statsOf(r.parsed);
     ruleTableStatus.set(t.id, {
+      format: (r.parsed && r.parsed.format) || t.format || 'rules',
       version: (r.parsed && r.parsed.version) || 0,
       groupCount: st.groupCount,
       termCount: st.termCount,
+      steamCount: st.steamCount || 0,
+      dataUpdated: (r.parsed && r.parsed.updated) || '',
       fetchedAt: r.fetchedAt || 0,
       error: r.error || '',
       fetchError: (prev && prev.fetchError) || '',
     });
-    if (t.enabled && r.parsed) parts.push(r.parsed);
+    if (r.parsed) parts.push(r.parsed);
   }
   for (const id of [...ruleTableStatus.keys()]) {
     if (!seen.has(id)) ruleTableStatus.delete(id);
@@ -660,12 +693,13 @@ function fetchTable(t) {
   return new Promise(resolve => {
     try {
       updater.httpGetBuffer(t.source, {
-        maxBytes: CLASSIFY_MAX_BYTES, timeout: 8000, ua: 'QuickLaunch-Classify',
+        maxBytes: STEAM_MAX_BYTES, timeout: 30000, ua: 'QuickLaunch-Classify',
       }).then(buf => {
-        const parsed = classify.parseRules(buf.toString('utf8'));
-        if (!parsed) return resolve({ ok: false, error: '拉到的内容不是合法的规则表 JSON' });
-        writeTableCache(t.id, parsed);
-        resolve({ ok: true });
+        const text = buf.toString('utf8');
+        const r = parseTableText(text);
+        if (!r.ok) return resolve({ ok: false, error: '拉到的' + r.error });
+        writeTableCache(t.id, text);
+        resolve({ ok: true, parsed: r.parsed });
       }).catch(e => resolve({ ok: false, error: (e && e.message) || '网络错误' }));
     } catch (e) {
       resolve({ ok: false, error: e.message });
@@ -674,10 +708,12 @@ function fetchTable(t) {
 }
 
 /**
- * 刷新规则表：传 id 只刷那一张；不传则刷所有「已启用」的表（本地表重新读文件、网络表重新拉）。
+ * 刷新规则表：传 id 只刷那一张；不传则刷所有「已启用」的表（本地表重读文件、网络表重新拉）。
+ * ★ 不传 id 且非强制（启动后自动刷新）：Steam 大表按 24 小时 TTL + 本地文件跳过，
+ *   避免每次启动都下载 / 复制 6 MB；手动「全部刷新 / 刷新」强制。
  * 刷新后立刻重建合并规则并返回每张表的结果（失败保留旧缓存，只记错误）。
  */
-async function refreshClassifyRules(onlyId) {
+async function refreshClassifyRules(onlyId, opts = {}) {
   const cfg = store.load();
   const tables = currentRuleTables(cfg);
   let targets;
@@ -686,6 +722,19 @@ async function refreshClassifyRules(onlyId) {
     if (!targets.length) return { ok: false, msg: '找不到这张规则表', results: [] };
   } else {
     targets = tables.filter(t => t.enabled);
+    if (!opts.force) {
+      const now = Date.now();
+      targets = targets.filter(t => {
+        if (t.format === 'steam' && t.kind === 'file') return false;  // 启动时 rebuild 已直接读源文件
+        if (t.format === 'steam') {
+          try {
+            const st = fs.statSync(tableCachePath(t.id));
+            return now - st.mtimeMs >= STEAM_REFRESH_TTL;
+          } catch { return true; }
+        }
+        return true;   // 普通关键词表照旧每次启动都后台刷新
+      });
+    }
   }
   const results = await Promise.all(targets.map(async t => {
     if (t.kind === 'file') {
@@ -693,11 +742,12 @@ async function refreshClassifyRules(onlyId) {
       try {
         const st = fs.statSync(t.source);
         if (!st.isFile()) err = '本地路径不是文件';
-        else if (st.size > CLASSIFY_MAX_BYTES) err = '文件超过 256 KB';
+        else if (st.size > STEAM_MAX_BYTES) err = '文件超过 16 MB';
         else {
-          const parsed = classify.parseRules(fs.readFileSync(t.source, 'utf8'));
-          if (!parsed) err = '内容不是合法的规则表 JSON';
-          else writeTableCache(t.id, parsed);
+          const text = fs.readFileSync(t.source, 'utf8');
+          const r = parseTableText(text);
+          if (!r.ok) err = r.error;
+          else writeTableCache(t.id, text);
         }
       } catch (e) { err = '本地文件读取失败：' + e.message; }
       return { id: t.id, name: t.name, ok: !err, error: err };
@@ -711,7 +761,8 @@ async function refreshClassifyRules(onlyId) {
     if (r.ok) { if (st) st.fetchError = ''; }
     else if (st) st.fetchError = r.error;
     else ruleTableStatus.set(r.id, {
-      version: 0, groupCount: 0, termCount: 0, fetchedAt: 0, error: '', fetchError: r.error,
+      format: '', version: 0, groupCount: 0, termCount: 0, steamCount: 0, dataUpdated: '',
+      fetchedAt: 0, error: '', fetchError: r.error,
     });
   }
   return { ok: true, results };
@@ -723,14 +774,19 @@ function rulesListPayload() {
   const tables = currentRuleTables(cfg);
   let active = 0;
   let terms = 0;
+  let steamGames = 0;
   const list = tables.map(t => {
     const st = ruleTableStatus.get(t.id) || {};
-    if (t.enabled) active++;
-    if (t.enabled) terms += st.termCount || 0;
+    if (t.enabled) {
+      active++;
+      terms += st.termCount || 0;
+      steamGames += st.steamCount || 0;
+    }
     return {
       id: t.id,
       name: t.name,
       kind: t.kind,
+      format: t.format || 'rules',
       kindLabel: rulesets.KIND_LABEL[t.kind] || t.kind,
       source: t.source || '',
       enabled: t.enabled,
@@ -738,6 +794,8 @@ function rulesListPayload() {
       version: st.version || 0,
       groupCount: st.groupCount || 0,
       termCount: st.termCount || 0,
+      steamCount: st.steamCount || 0,
+      dataUpdated: st.dataUpdated || '',
       fetchedAt: st.fetchedAt || 0,
       error: t.enabled ? (st.fetchError || st.error || '') : '',
     };
@@ -747,7 +805,7 @@ function rulesListPayload() {
   return {
     ok: true,
     tables: list,
-    summary: { total: list.length, active, groups: groups.size, terms },
+    summary: { total: list.length, active, groups: groups.size, terms, steamCount: steamGames },
   };
 }
 
@@ -2755,7 +2813,8 @@ function registerIpc() {
 
   /* ---------------------------------------------------- 分类规则表（多表，v2.0.34）
      官方 GitHub 表默认启用；可加第三方网络表 / 本地 JSON 文件，逐张启用或关闭。
-     启用的表按列表顺序合并（官方表永远在最前），关键词按顺序命中第一个即停。
+     内容支持两种格式：关键词规则表（rules）与 Steam 游戏库（games: appid → 名称，v2.0.35）。
+     关键词表按列表顺序合并（官方表永远在最前），命中第一个即停；Steam 库按 appid / 名字精确匹配。
      每次改动立刻重建内存规则 → 下一次导入/整理就用新规则；已有项不会自动挪动。 */
   ipcMain.handle('ql:rules:list', () => {
     rebuildClassifyRules();
@@ -2765,9 +2824,9 @@ function registerIpc() {
   ipcMain.handle('ql:rules:pick', async e => {
     const w = BrowserWindow.fromWebContents(e.sender);
     const r = await dialog.showOpenDialog(w, {
-      title: '选择分类规则表（JSON）',
+      title: '选择分类规则表 / Steam 游戏库（JSON）',
       properties: ['openFile'],
-      filters: [['规则表 JSON', ['json']], ['所有文件', ['*']]],
+      filters: [['JSON 规则表 / Steam 游戏库', ['json']], ['所有文件', ['*']]],
     });
     if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
     return { ok: true, path: r.filePaths[0] };
@@ -2790,26 +2849,41 @@ function registerIpc() {
       return { ok: false, msg: '这张规则表已经在列表里了' };
     }
     const id = rulesets.makeTableId(tables, Date.now());
-    const name = rulesets.cleanName(o.name) || rulesets.tableNameFromSource(kind, source);
 
+    let parsed;
     if (kind === 'file') {
-      let parsed;
+      let text = '';
       try {
         const st = fs.statSync(source);
         if (!st.isFile()) return { ok: false, msg: '这个路径不是文件' };
-        if (st.size > CLASSIFY_MAX_BYTES) return { ok: false, msg: '文件超过 256 KB，不像一张规则表' };
-        parsed = classify.parseRules(fs.readFileSync(source, 'utf8'));
+        if (st.size > STEAM_MAX_BYTES) return { ok: false, msg: '文件超过 16 MB，不像规则表或 Steam 游戏库' };
+        text = fs.readFileSync(source, 'utf8');
       } catch (e) {
         return { ok: false, msg: '读取本地文件失败：' + e.message };
       }
-      if (!parsed) return { ok: false, msg: '文件内容不是合法的规则表 JSON（需要 { rules: [{ group, match: [...] }] }）' };
-      writeTableCache(id, parsed);
+      const pr = parseTableText(text);
+      if (!pr.ok) {
+        return {
+          ok: false,
+          msg: pr.error.includes('规则表超过')
+            ? pr.error
+            : '文件内容不是合法的规则表 JSON（支持 { rules: [{ group, match: [...] }] } 或 Steam 游戏库 { games: { appid: 名称 } }）',
+        };
+      }
+      parsed = pr.parsed;
+      writeTableCache(id, text);
     } else {
       const r = await fetchTable({ id, kind, source });
       if (!r.ok) return { ok: false, msg: '拉取失败：' + r.error };
+      parsed = r.parsed;
     }
 
-    cfg.settings.ruleTables = tables.concat([{ id, name, kind, source, enabled: true }]);
+    let autoName = rulesets.tableNameFromSource(kind, source);
+    if (parsed.format === 'steam' && /^steam[-_ ]?games?$/i.test(autoName)) autoName = 'Steam 游戏库';
+    const name = rulesets.cleanName(o.name) || autoName;
+    cfg.settings.ruleTables = tables.concat([{
+      id, name, kind, source, enabled: true, format: parsed.format === 'steam' ? 'steam' : 'rules',
+    }]);
     store.save(cfg);
     rebuildClassifyRules(cfg);
     return rulesListPayload();
@@ -2843,13 +2917,14 @@ function registerIpc() {
     cfg.settings.ruleTables = tables.filter(t => t.id !== rid);
     store.save(cfg);
     ruleTableStatus.delete(rid);
+    tableContentCache.delete(rid);
     try { fs.unlinkSync(tableCachePath(rid)); } catch { /* 没缓存就算了 */ }
     rebuildClassifyRules(cfg);
     return rulesListPayload();
   });
 
   ipcMain.handle('ql:rules:refresh', async (_e, id) => {
-    const r = await refreshClassifyRules(id ? String(id) : '');
+    const r = await refreshClassifyRules(id ? String(id) : '', { force: true });
     const payload = rulesListPayload();
     if (r.ok === false) return Object.assign(payload, { ok: false, msg: r.msg || '', refreshed: [] });
     const refreshed = r.results || [];

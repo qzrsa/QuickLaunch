@@ -5276,10 +5276,9 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     ok(/function readTableContent\(t\)[\s\S]{0,1400}legacyClassifyCachePath\(\)/.test(mainRulesSrc)
       && /dataLocation\.dir, 'classify\.json'/.test(mainRulesSrc),
       '★ 兼容旧版 data/classify.json 缓存（升级后不用重新联网也认得规则）');
-    ok(/function rebuildClassifyRules\(cfg\)[\s\S]{0,1400}if \(t\.enabled && r\.parsed\) parts\.push\(r\.parsed\)/.test(mainRulesSrc)
-      && /classifyRules = rulesets\.mergeRules\(parts\)/.test(mainRulesSrc),
-      '★★ 只把「启用」的表合并进 classifyRules（关闭 = 整张表不参与匹配）');
-    ok(/function refreshClassifyRules\(onlyId\)[\s\S]{0,1600}Promise\.all/.test(mainRulesSrc)
+    ok(/function rebuildClassifyRules\(cfg\)[\s\S]{0,2200}if \(!t\.enabled\) \{[\s\S]{0,500}continue;[\s\S]{0,1400}if \(r\.parsed\) parts\.push\(r\.parsed\)/.test(mainRulesSrc),
+      '★★ 只把「启用」的表合并进 classifyRules（关闭 = 整张表不读盘不参与匹配）');
+    ok(/async function refreshClassifyRules\(onlyId, opts = \{\}\)[\s\S]{0,1800}Promise\.all/.test(mainRulesSrc)
       && /fetchTable\(t\)/.test(mainRulesSrc),
       '★ 刷新：传 id 只刷一张，不传刷所有已启用的表（并行，失败保留旧缓存）');
     ['ql:rules:list', 'ql:rules:pick', 'ql:rules:add', 'ql:rules:set', 'ql:rules:remove', 'ql:rules:refresh']
@@ -5322,6 +5321,175 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       '预览模式 mock 桥也补了规则表方法（不点开桥就少方法会 TypeError）');
     ok(!/rulesRefresh[\s\S]{0,80}window\.ql|window\.ql[\s\S]{0,80}rulesRefresh/.test(appRulesSrc),
       '渲染层没有绕过 API 去直接调 window.ql（预览/桌面统一走 API）');
+  }
+
+  section('v2.0.35 Steam 游戏库表（appid + 名字精确匹配）');
+  {
+    const rsS = require('../src/lib/rulesets');
+    const clsS = require('../src/lib/classify');
+    const mainS = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const appS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+    const htmlS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    const cssS = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+
+    // ① 名字归一化
+    ok(clsS.normGameName('Counter-Strike 2') === 'counterstrike2'
+      && clsS.normGameName('CounterStrike 2') === 'counterstrike2'
+      && clsS.normGameName('  DOTA 2  ') === 'dota2',
+      '★ 归一化：转小写 + 去空白/连字符（Counter-Strike 2 = CounterStrike 2）');
+    ok(clsS.normGameName("Tom Clancy's Rainbow Six® Siege") === 'tomclancysrainbowsixsiege',
+      '★ 去撇号 / ® 商标符');
+    ok(clsS.normGameName('黑神话：悟空') === '黑神话悟空', '★ 中文标点去掉、中文字保留');
+    ok(clsS.normGameName('Ｄｏｔａ　２') === 'dota2', '★ NFKC 全角 → 半角');
+    ok(clsS.normGameName('') === '' && clsS.normGameName(null) === '', '空值安全');
+
+    // ② 解析 Steam 游戏库
+    const sample = JSON.stringify({
+      format: 'steam-games', version: 3, updated: '2026-12-16', total: 5,
+      games: { '570': 'Dota 2', '730': 'Counter-Strike 2', '10': 'Counter-Strike', '140': '140', '1': 'V', '2': '' },
+    });
+    const steamP = rsS.parseTable(sample);
+    ok(steamP && steamP.format === 'steam' && steamP.version === 3 && steamP.updated === '2026-12-16',
+      '★ 识别 Steam 游戏库并带 format / version / updated');
+    ok(steamP.count === 5, `有效条目计数（跳过空名，实际 ${steamP && steamP.count}）`);
+    ok(steamP.appids.has('570') && steamP.appids.has('140') && steamP.appids.has('1') && !steamP.appids.has('2'),
+      'appid 索引（空名那条不进）');
+    ok(steamP.names.has('dota2') && steamP.names.has('counterstrike2') && steamP.names.has('counterstrike'),
+      '名字索引归一化后入 Set');
+    ok(!steamP.names.has('140') && !steamP.names.has('v'),
+      '★★ 归一化后 < 4 个字符的短名（140 / V）不参与名字匹配（防误伤路径片段）');
+    // ★★ 名字索引只收「有辨识度」的名字：通用单词（Games / Data / Notes / Chrome / G.A.M.E.S…）不进
+    ok(clsS.usableGameName('Dota 2') === true
+      && clsS.usableGameName('Counter-Strike 2') === true
+      && clsS.usableGameName('Black Myth: Wukong') === true,
+      '★ 多词游戏名（Dota 2 / Counter-Strike 2 / Black Myth: Wukong）有辨识度，进名字索引');
+    ok(clsS.usableGameName('黑神话：悟空') === true && clsS.usableGameName('戴森球计划') === true,
+      '★ 中文游戏名（≥3 字）有辨识度');
+    ok(clsS.usableGameName('Games') === false && clsS.usableGameName('Data') === false
+      && clsS.usableGameName('Notes') === false && clsS.usableGameName('Chrome') === false
+      && clsS.usableGameName('Steam') === false && clsS.usableGameName('Terraria') === false
+      && clsS.usableGameName('G.A.M.E.S') === false && clsS.usableGameName('T.E.S.T') === false
+      && clsS.usableGameName('Foo®') === false,
+      '★★ 单个通用英文词 / 逐字母点分名（Games、G.A.M.E.S、Chrome…）不进名字索引 —— 只留 appid');
+    ok(clsS.usableGameName('140') === false && clsS.usableGameName('V') === false && clsS.usableGameName('') === false,
+      '★ 短名 / 空名不进名字索引');
+    const noTag = rsS.parseTable(JSON.stringify({ games: { '570': 'Dota 2' } }));
+    ok(noTag && noTag.format === 'steam' && noTag.count === 1, '没有 format 字段时按 games 对象自动识别');
+    ok(rsS.parseTable(JSON.stringify({ format: 'steam-games', games: {} })) === null, '空 games 不合法');
+    ok(rsS.parseTable(JSON.stringify({ format: 'steam-games', games: [] })) === null, 'games 是数组不合法');
+    ok(rsS.parseTable(JSON.stringify({ games: { 'abc': 'Dota 2', '570': '' } })) === null, '没有一条有效 entry 不合法');
+    ok(rsS.parseTable(JSON.stringify({ version: 1, rules: [{ group: '游戏', icon: '🎮', match: ['x'] }] })).format === 'rules',
+      '★ 关键词表仍识别为 format=rules（两种格式并存）');
+
+    // ③ 统计 / 合并 / 归一化列表保留 Steam 标记
+    const stS = rsS.statsOf(steamP);
+    ok(stS.steamCount === 5 && stS.termCount === 0 && stS.groupCount === 0, 'Steam 表统计只算游戏数');
+    const kwP = rsS.parseTable(JSON.stringify({ version: 1, rules: [{ group: '工具', icon: '🧰', match: ['mytool'] }] }));
+    const mergedS = rsS.mergeRules([kwP, steamP]);
+    ok(mergedS.rules.length === 1 && mergedS.rules[0].group === '工具'
+      && mergedS.steam && mergedS.steam.appids.has('570') && mergedS.steam.names.has('dota2') && mergedS.steam.count === 5,
+      '★★ mergeRules 同时保留关键词表与 Steam 索引（两套并存）');
+    const steam2 = rsS.parseTable(JSON.stringify({ games: { '570': 'Dota 2', '999': 'Other Game' } }));
+    const mergedTwo = rsS.mergeRules([steamP, steam2]);
+    ok(mergedTwo.steam.appids.has('999') && mergedTwo.steam.appids.has('730') && mergedTwo.steam.count === 7,
+      '★ 多张 Steam 表合并索引（Set 取并集，count 累加）');
+    ok(rsS.mergeRules([kwP]).steam === undefined, '没有 Steam 表时不产生 steam 字段（老引擎行为不变）');
+    ok(rsS.mergeRules([steamP]).rules.length === 0, '只有 Steam 表时 rules 为空数组也不报错');
+    ok(rsS.normalizeTables([
+      { id: 't-s', name: 'S', kind: 'file', source: 'D:\\steam.json', format: 'steam', enabled: true },
+    ], 'https://x/classify.json')[1].format === 'steam', 'normalizeTables 保留 Steam 标记（缺省为 rules）');
+    ok(rsS.normalizeTables([], 'https://x/classify.json')[0].format === 'rules', '官方表 format=rules');
+
+    // ④ classifyItem：appid 匹配 + 名字精确匹配（不子串；确定性规则仍优先）
+    const game = '游戏';
+    ok(clsS.classifyItem({ type: 'app', path: 'C:\\Steam\\steam.exe', args: '-applaunch 570 -silent' }, mergedS).name === game,
+      '★★ 启动参数 -applaunch 570 → 游戏（Steam 游戏库 appid）');
+    ok(clsS.classifyItem({ type: 'app', path: 'C:\\Steam\\steam.exe', args: '--applaunch 570' }, mergedS).name === '软件',
+      '参数不是精确 -applaunch 570 → 不命中');
+    ok(clsS.classifyItem({ type: 'app', path: 'C:\\Steam\\steam.exe', args: '-applaunch 999999' }, mergedS).name === '软件',
+      '★ 表里没有的 appid 不命中');
+    ok(clsS.classifyItem({ type: 'url', path: 'steam://rungameid/570' }, mergedS).name === game,
+      'steam://rungameid/570 → 游戏');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Dota 2\\dota2.exe' }, mergedS).name === game,
+      '★★ 路径目录名 Dota 2 与游戏名精确相等 → 游戏');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\CounterStrike2\\bin\\cs2.exe' }, mergedS).name === game,
+      '★ 归一化后相等也命中（CounterStrike2 = Counter-Strike 2）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Misc\\Dota 2.exe' }, mergedS).name === game,
+      '★ 文件名去掉扩展名后精确相等 → 游戏');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Misc\\unknown.exe', name: 'Dota 2' }, mergedS).name === game,
+      '★ 启动项显示名精确相等 → 游戏（改名快捷方式 / 未解析路径）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Dota\\dota.exe' }, mergedS).name === '软件',
+      '★★ 只做精确匹配不做子串：Dota 不是 Dota 2 → 不命中');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Dota 2 Arena\\x.exe' }, mergedS).name === '软件',
+      '★★ 目录包含游戏名但不等 → 不命中（防 "Dota 2 Arena" 误伤）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\140\\app.exe' }, mergedS).name === '软件',
+      '★★ 短名 140 被过滤：普通路径片段不会误判成游戏');
+    // ★★ 通用单词碰撞防护：Steam 名单里的 Games / Notes / Chrome / G.A.M.E.S 等不能把普通软件/文件夹判成游戏
+    const genericSteam = rsS.parseTable(JSON.stringify({
+      games: { '1': 'Games', '2': 'G.A.M.E.S', '3': 'Notes', '4': 'Chrome', '5': 'Data', '6': 'Test', '7': 'Dota 2' },
+    }));
+    ok(genericSteam.names.size === 1 && genericSteam.names.has('dota2') && genericSteam.appids.size === 7,
+      '★★ 通用单词名字不进 names 索引（只保留 Dota 2），appid 索引照常全收');
+    const genericRules = rsS.mergeRules([genericSteam]);
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\MyTools\\notes.exe' }, genericRules).name === '软件'
+      && clsS.classifyItem({ type: 'app', path: 'D:\\Data\\test\\file.exe' }, genericRules).name === '软件'
+      && clsS.classifyItem({ type: 'app', path: 'D:\\Games\\140\\app.exe' }, genericRules).name === '软件',
+      '★★ D:\\MyTools\\notes.exe、D:\\Data\\test\\file.exe 不会再被同名 Steam 游戏误判成游戏');
+    ok(clsS.classifyItem({ type: 'app', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' }, genericRules).name === '软件'
+      && clsS.classifyItem({ type: 'app', path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' }, genericRules).name === '软件',
+      '★★ Chrome / Edge 等常见软件目录名不会撞 Steam 游戏名（名单里真有 Chrome/Edge 这款游戏）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Dota 2\\dota2.exe' }, genericRules).name === '游戏'
+      && clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Terraria\\Terraria.exe' }, genericRules).name === '软件',
+      '★ 有辨识度的多词名照常命中；单英文词（Terraria）不靠名字认（交给关键词表 / appid）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Random\\app.exe' }, mergedS).name === '软件', '无关路径 → 软件');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Dota 2\\dota2.exe' }, kwP).name === '软件',
+      '没有 Steam 表时名字匹配不生效（只走关键词表）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\mytool\\Dota 2.exe' }, mergedS).name === game,
+      '★ Steam 库比关键词表更确定：Steam 命中优先（即使路径有关键词 mytool）');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\mytool\\app.exe' }, mergedS).name === '工具',
+      '关键词表照常工作（Steam 没命中时落关键词表）');
+    ok(clsS.classifyItem({ type: 'file', path: 'D:\\Games\\Dota 2\\notes.txt' }, mergedS).name === '文本文档',
+      '★ 确定性规则（文档扩展名）仍然优先于 Steam 名字匹配');
+    ok(clsS.classifyItem({ type: 'folder', path: 'D:\\Games\\Dota 2' }, mergedS).name === '文件与目录',
+      '★ 类型规则（文件夹）仍然最优先');
+    ok(clsS.classifyItem({ type: 'app', path: 'D:\\Games\\Dota 2\\dota2.exe', args: '-applaunch 570' }, mergedS).name === game,
+      '两种匹配可同时存在，结果都是游戏');
+
+    // ⑤ 主进程接线
+    ok(/const STEAM_MAX_BYTES = 16 \* 1024 \* 1024;/.test(mainS)
+      && /const STEAM_REFRESH_TTL = 24 \* 60 \* 60 \* 1000;/.test(mainS),
+      '★★ Steam 表单独 16 MB 上限 + 24 小时自动刷新 TTL');
+    ok(/function parseTableText\(text\)[\s\S]{0,700}parsed\.format === 'rules' && bytes > CLASSIFY_MAX_BYTES/.test(mainS),
+      '★ 大小上限按格式区分：关键词表 256 KB、Steam 游戏库 16 MB');
+    ok(/function readParsedFile\(id, file, opts = \{\}\)[\s\S]{0,800}const stamp = `\$\{file\}\|\$\{st\.mtimeMs\}\|\$\{st\.size\}`/.test(mainS)
+      && /tableContentCache\.get\(id\)/.test(mainS),
+      '★★ 解析结果按 文件|mtime|size 缓存（Steam 6 MB 表不会每次重建都重读重解析）');
+    ok(/if \(!t\.enabled\) \{[\s\S]{0,500}continue;/.test(mainS)
+      && /tableContentCache\.delete\(rid\)/.test(mainS),
+      '★ 关闭的表不读盘不解析；移除时清掉解析缓存');
+    ok(/maxBytes: STEAM_MAX_BYTES, timeout: 30000/.test(mainS),
+      '★ 网络拉取放宽到 16 MB / 30 秒（6 MB Steam 表 8 秒可能拉不完）');
+    ok(/if \(parsed\.format === 'steam' && \/\^steam\[-_ \]\?games\?\$\/i\.test\(autoName\)\) autoName = 'Steam 游戏库';/.test(mainS)
+      && /format: parsed\.format === 'steam' \? 'steam' : 'rules'/.test(mainS),
+      '★ 添加时自动识别格式并落进表条目（默认名 Steam 游戏库）');
+    ok(/if \(t\.format === 'steam' && t\.kind === 'file'\) return false;[\s\S]{0,300}now - st\.mtimeMs >= STEAM_REFRESH_TTL/.test(mainS),
+      '★★ 启动自动刷新跳过本地 Steam 表 & 24 小时内拉过的网络 Steam 表（避免每次启动拉/复制 6 MB）');
+    ok(/refreshClassifyRules\(id \? String\(id\) : '', \{ force: true \}\)/.test(mainS),
+      '★ 手动「刷新 / 全部刷新」强制刷新（不受 TTL 限制）');
+    ok(/steamCount: st\.steamCount \|\| 0,[\s\S]{0,300}dataUpdated: st\.dataUpdated \|\| ''/.test(mainS)
+      && /summary: \{ total: list\.length, active, groups: groups\.size, terms, steamCount: steamGames \}/.test(mainS),
+      '★ 列表 / 汇总把 Steam 条数、数据日期一起给渲染层');
+
+    // ⑥ 渲染层展示
+    ok(/const isSteam = t\.format === 'steam'/.test(appS)
+      && /rule-tag steam">Steam 游戏库/.test(appS)
+      && /个 Steam 游戏/.test(appS),
+      '★ 规则表窗口给 Steam 表打「Steam 游戏库」标签 + 汇总里分开显示游戏数');
+    ok(/if \(t\.steamCount\) bits\.push\(`\$\{Number\(t\.steamCount\)\.toLocaleString\(\)\} 个游戏`\)/.test(appS)
+      && /if \(t\.dataUpdated\) bits\.push\(`数据 \$\{t\.dataUpdated\}`\)/.test(appS),
+      '★ 每行显示游戏条数与数据日期（而不是关键词统计）');
+    ok(/id="btnRuleAddNet"/.test(htmlS) && /Steam 游戏库/.test(htmlS) && /\.rule-tag\.steam/.test(cssS),
+      '★ 入口 / 弹窗说明提到 Steam 游戏库，标签样式已加');
   }
 
   section('结果');

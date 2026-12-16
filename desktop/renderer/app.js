@@ -1989,9 +1989,15 @@ function renderRulesList() {
   const tables = s.tables || [];
   box.innerHTML = tables.length ? tables.map(t => {
     const kindCls = t.kind === 'file' ? 'file' : (t.kind === 'url' ? 'url' : 'official');
+    const isSteam = t.format === 'steam';
     const bits = [];
     if (!t.enabled) bits.push('已关闭');
-    else {
+    else if (isSteam) {
+      if (t.steamCount) bits.push(`${Number(t.steamCount).toLocaleString()} 个游戏`);
+      if (t.dataUpdated) bits.push(`数据 ${t.dataUpdated}`);
+      if (t.fetchedAt) bits.push('缓存于 ' + fmtRuleTime(t.fetchedAt));
+      if (!bits.length) bits.push('没有可用内容');
+    } else {
       if (t.version) bits.push('v' + t.version);
       if (t.groupCount) bits.push(`${t.groupCount} 组`);
       if (t.termCount) bits.push(`${t.termCount} 个关键词`);
@@ -2001,7 +2007,7 @@ function renderRulesList() {
     return `<div class="rule-row${t.enabled ? '' : ' off'}" data-id="${esc(t.id)}">
       <input type="checkbox" class="rule-chk" data-rule-toggle ${t.enabled ? 'checked' : ''} title="${t.enabled ? '点击关闭' : '点击启用'}">
       <div class="rule-main">
-        <div class="rule-name"><b>${esc(t.name)}</b><span class="rule-tag ${kindCls}">${esc(t.kindLabel || t.kind)}</span></div>
+        <div class="rule-name"><b>${esc(t.name)}</b>${isSteam ? '<span class="rule-tag steam">Steam 游戏库</span>' : ''}<span class="rule-tag ${kindCls}">${esc(t.kindLabel || t.kind)}</span></div>
         <div class="rule-src" title="${esc(t.source || '')}">${esc(t.source || '（内置）')}</div>
         <div class="rule-meta">${esc(bits.join(' · '))}</div>
         ${t.error ? `<div class="rule-err">${esc(t.error)}</div>` : ''}
@@ -2013,8 +2019,9 @@ function renderRulesList() {
     </div>`;
   }).join('') : '<div class="snap-empty">还没有规则表</div>';
   const sm = s.summary || {};
+  const steamNote = sm.steamCount ? ` / ${Number(sm.steamCount).toLocaleString()} 个 Steam 游戏` : '';
   $('#rulesSummary').textContent =
-    `已启用 ${sm.active || 0} / ${sm.total || 0} 张表 · 合并后 ${sm.groups || 0} 组 / ${sm.terms || 0} 个关键词`;
+    `已启用 ${sm.active || 0} / ${sm.total || 0} 张表 · 合并后 ${sm.groups || 0} 组 / ${sm.terms || 0} 个关键词${steamNote}`;
 }
 
 function applyRulesPayload(r) {
@@ -2047,7 +2054,9 @@ function showRuleAdd(kind) {
   $('#ruleAddBox').hidden = false;
   $('#ruleAddSource').value = '';
   $('#ruleAddName').value = '';
-  $('#ruleAddSource').placeholder = kind === 'file' ? '本地 JSON 文件路径' : 'https://example.com/rules.json';
+  $('#ruleAddSource').placeholder = kind === 'file'
+    ? '本地 JSON 文件路径（关键词规则表或 Steam 游戏库）'
+    : 'https://example.com/rules.json（或 steam-games.json）';
   $('#ruleAddPick').hidden = kind !== 'file';
   $('#ruleAddSource').focus();
 }
@@ -4839,15 +4848,22 @@ function createMockBridge() {
     classifyAll: async () => ({ ok: true, dryRun: true, moved: 0, byGroup: [], moves: [] }),
     classifyUndo: async () => ({ ok: true }),
     classifyList: async () => ({ ok: true, list: [] }),
-    /* 预览模式：规则表只给官方这一张做展示，增删改刷新都不支持 */
+    /* 预览模式：规则表只做展示（官方关键词表 + 一张关闭的 Steam 游戏库示例），增删改刷新都不支持 */
     rulesList: async () => ({
       ok: true,
-      tables: [{
-        id: 'official', name: '官方规则表（GitHub）', kind: 'github', kindLabel: '官方 GitHub',
-        source: 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json',
-        enabled: true, official: true, version: 10, groupCount: 9, termCount: 0, fetchedAt: 0, error: '',
-      }],
-      summary: { total: 1, active: 1, groups: 9, terms: 0 },
+      tables: [
+        {
+          id: 'official', name: '官方规则表（GitHub）', kind: 'github', format: 'rules', kindLabel: '官方 GitHub',
+          source: 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json',
+          enabled: true, official: true, version: 10, groupCount: 9, termCount: 0, steamCount: 0, dataUpdated: '', fetchedAt: 0, error: '',
+        },
+        {
+          id: 't-steam-demo', name: 'Steam 游戏库（示例）', kind: 'file', format: 'steam', kindLabel: '本地',
+          source: 'D:\\steam-games.json',
+          enabled: false, official: false, version: 1, groupCount: 0, termCount: 0, steamCount: 213954, dataUpdated: '2026-12-16', fetchedAt: 0, error: '',
+        },
+      ],
+      summary: { total: 2, active: 1, groups: 9, terms: 0, steamCount: 0 },
     }),
     rulesAdd: async () => ({ ok: false, msg: '预览模式不支持添加规则表' }),
     rulesSet: async () => ({ ok: false, msg: '预览模式不支持修改规则表' }),

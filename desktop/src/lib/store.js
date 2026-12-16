@@ -828,7 +828,7 @@ function ensureRuleTables(cfg, officialUrl) {
   if (!cur.some(t => t && t.id === 'official')) {
     cur.unshift({
       id: 'official', name: '官方规则表（GitHub）', kind: 'github',
-      source: String(officialUrl || ''), enabled: true,
+      source: String(officialUrl || ''), enabled: true, format: 'rules',
     });
     cfg.settings.ruleTables = cur;
     out.added = 1;
