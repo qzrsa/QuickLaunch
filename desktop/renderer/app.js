@@ -1969,6 +1969,139 @@ async function undoClassify(backupFile) {
   }
 }
 
+/* ------------------------------------------------------------ 分类规则表（v2.0.34）
+ * 多张关键词表：官方 GitHub 默认启用，第三方可加网络地址或本地 JSON 文件，逐张开关。
+ * 列表数据全部来自主进程（ql:rules:*）；渲染层只负责展示与调用。
+ * 每次改动主进程都会立刻重建合并规则 —— 下一次导入 / 整理就用新规则。 */
+let rulesState = null;
+let ruleAddMode = '';
+
+const fmtRuleTime = ms => {
+  const d = new Date(Number(ms) || 0);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+function renderRulesList() {
+  const box = $('#rulesList');
+  if (!box) return;
+  const s = rulesState || { tables: [], summary: {} };
+  const tables = s.tables || [];
+  box.innerHTML = tables.length ? tables.map(t => {
+    const kindCls = t.kind === 'file' ? 'file' : (t.kind === 'url' ? 'url' : 'official');
+    const bits = [];
+    if (!t.enabled) bits.push('已关闭');
+    else {
+      if (t.version) bits.push('v' + t.version);
+      if (t.groupCount) bits.push(`${t.groupCount} 组`);
+      if (t.termCount) bits.push(`${t.termCount} 个关键词`);
+      if (t.fetchedAt) bits.push('更新于 ' + fmtRuleTime(t.fetchedAt));
+      if (!bits.length) bits.push('没有可用内容');
+    }
+    return `<div class="rule-row${t.enabled ? '' : ' off'}" data-id="${esc(t.id)}">
+      <input type="checkbox" class="rule-chk" data-rule-toggle ${t.enabled ? 'checked' : ''} title="${t.enabled ? '点击关闭' : '点击启用'}">
+      <div class="rule-main">
+        <div class="rule-name"><b>${esc(t.name)}</b><span class="rule-tag ${kindCls}">${esc(t.kindLabel || t.kind)}</span></div>
+        <div class="rule-src" title="${esc(t.source || '')}">${esc(t.source || '（内置）')}</div>
+        <div class="rule-meta">${esc(bits.join(' · '))}</div>
+        ${t.error ? `<div class="rule-err">${esc(t.error)}</div>` : ''}
+      </div>
+      <div class="rule-btns">
+        <button class="btn sm" data-rule-refresh>刷新</button>
+        ${t.official ? '' : '<button class="btn sm danger" data-rule-del>移除</button>'}
+      </div>
+    </div>`;
+  }).join('') : '<div class="snap-empty">还没有规则表</div>';
+  const sm = s.summary || {};
+  $('#rulesSummary').textContent =
+    `已启用 ${sm.active || 0} / ${sm.total || 0} 张表 · 合并后 ${sm.groups || 0} 组 / ${sm.terms || 0} 个关键词`;
+}
+
+function applyRulesPayload(r) {
+  rulesState = { tables: (r && r.tables) || [], summary: (r && r.summary) || {} };
+  renderRulesList();
+}
+
+async function loadRules() {
+  let r;
+  try { r = await API.rulesList(); }
+  catch (err) { r = { ok: false, msg: (err && err.message) || '读取失败' }; }
+  if (!r || r.ok === false) {
+    rulesState = { tables: [], summary: {} };
+    renderRulesList();
+    return toast('bad', '读取规则表失败', (r && r.msg) || '');
+  }
+  applyRulesPayload(r);
+}
+
+async function openRules() {
+  $('#setOverlay').hidden = true;     // 与其它弹窗一致：从设置进来先关设置，弹窗独占
+  $('#ruleAddBox').hidden = true;
+  ruleAddMode = '';
+  $('#rulesOverlay').hidden = false;
+  await loadRules();
+}
+
+function showRuleAdd(kind) {
+  ruleAddMode = kind;
+  $('#ruleAddBox').hidden = false;
+  $('#ruleAddSource').value = '';
+  $('#ruleAddName').value = '';
+  $('#ruleAddSource').placeholder = kind === 'file' ? '本地 JSON 文件路径' : 'https://example.com/rules.json';
+  $('#ruleAddPick').hidden = kind !== 'file';
+  $('#ruleAddSource').focus();
+}
+
+async function pickRuleFile() {
+  let r;
+  try { r = await API.rulesPick(); }
+  catch (err) { r = { ok: false, msg: (err && err.message) || '' }; }
+  if (!r || r.ok === false) {
+    if (r && !r.canceled && r.msg) toast('bad', '选择文件失败', r.msg);
+    return '';
+  }
+  return r.path || '';
+}
+
+async function submitRuleAdd() {
+  const source = $('#ruleAddSource').value.trim();
+  const name = $('#ruleAddName').value.trim();
+  if (!source) {
+    return toast('bad', '请填写规则表来源',
+      ruleAddMode === 'file' ? '可以点右边的「选择文件…」' : '网络表地址要以 http:// 或 https:// 开头');
+  }
+  const btn = $('#ruleAddOk');
+  btn.disabled = true;
+  btn.textContent = '添加中…';
+  let r;
+  try { r = await API.rulesAdd({ kind: ruleAddMode, source, name }); }
+  catch (err) { r = { ok: false, msg: (err && err.message) || '添加失败' }; }
+  btn.disabled = false;
+  btn.textContent = '添加并启用';
+  if (!r || r.ok === false) return toast('bad', '添加规则表失败', (r && r.msg) || '');
+  applyRulesPayload(r);
+  $('#ruleAddBox').hidden = true;
+  toast('ok', '已添加并启用规则表', name || '改动立即生效');
+}
+
+async function refreshAllRules() {
+  const btn = $('#btnRuleRefreshAll');
+  btn.disabled = true;
+  btn.textContent = '刷新中…';
+  let r;
+  try { r = await API.rulesRefresh(); }
+  catch (err) { r = { ok: false, msg: (err && err.message) || '' }; }
+  btn.disabled = false;
+  btn.textContent = '全部刷新';
+  if (r && r.tables) applyRulesPayload(r);
+  if (!r || r.ok === false) {
+    const failed = ((r && r.refreshed) || []).filter(x => !x.ok);
+    return toast('bad', '刷新失败',
+      (failed[0] && `${failed[0].name}：${failed[0].error}`) || (r && r.msg) || '');
+  }
+  toast('ok', '已刷新所有启用的规则表', '改动立即生效');
+}
+
 /** 一条快照行（设置里与「全部快照」窗口共用同一份渲染，避免两处漂移）。 */
 function snapRow(s) {
   const t = new Date(s.mtime);
@@ -3950,6 +4083,88 @@ function bind() {
   $('#btnRestoreDefaults').addEventListener('click', () => { restoreDefaultGroups(); });
   // 智能分类整理：dryRun → 逐项勾选预览弹窗 → 按勾选执行；执行前主进程先整份备份，可撤销 + 快照
   $('#btnClassifyAll').addEventListener('click', runClassifyAll);
+
+  /* 分类规则表窗口（v2.0.34） */
+  $('#btnRules').addEventListener('click', openRules);
+  $('#btnRuleAddNet').addEventListener('click', () => showRuleAdd('url'));
+  $('#btnRuleAddFile').addEventListener('click', async () => {
+    const p = await pickRuleFile();
+    if (!p) return;
+    showRuleAdd('file');
+    $('#ruleAddSource').value = p;
+    $('#ruleAddName').focus();
+  });
+  $('#ruleAddPick').addEventListener('click', async () => {
+    const p = await pickRuleFile();
+    if (p) $('#ruleAddSource').value = p;
+  });
+  $('#ruleAddCancel').addEventListener('click', () => {
+    $('#ruleAddBox').hidden = true;
+    ruleAddMode = '';
+  });
+  $('#ruleAddOk').addEventListener('click', submitRuleAdd);
+  ['#ruleAddName', '#ruleAddSource'].forEach(sel => {
+    $(sel).addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); submitRuleAdd(); }
+      if (e.key === 'Escape') {
+        e.preventDefault(); e.stopPropagation();
+        $('#ruleAddBox').hidden = true; ruleAddMode = '';
+      }
+    });
+  });
+  $('#btnRuleRefreshAll').addEventListener('click', refreshAllRules);
+  $('#rulesList').addEventListener('change', async e => {
+    const cb = e.target.closest('input[data-rule-toggle]');
+    if (!cb) return;
+    const row = cb.closest('.rule-row');
+    const id = row && row.dataset.id;
+    if (!id) return;
+    cb.disabled = true;
+    let r;
+    try { r = await API.rulesSet({ id, enabled: cb.checked }); }
+    catch (err) { r = { ok: false, msg: (err && err.message) || '' }; }
+    if (!r || r.ok === false) {
+      cb.checked = !cb.checked;
+      cb.disabled = false;
+      return toast('bad', '切换失败', (r && r.msg) || '');
+    }
+    applyRulesPayload(r);
+    const t = (r.tables || []).find(x => x.id === id);
+    toast('ok', t && t.enabled ? '已启用规则表' : '已关闭规则表', (t && t.name) || '');
+  });
+  $('#rulesList').addEventListener('click', async e => {
+    const row = e.target.closest('.rule-row');
+    if (!row) return;
+    const id = row.dataset.id;
+    const t = ((rulesState && rulesState.tables) || []).find(x => x.id === id);
+    if (e.target.closest('[data-rule-refresh]')) {
+      const btn = e.target.closest('[data-rule-refresh]');
+      btn.disabled = true; btn.textContent = '刷新中…';
+      let r;
+      try { r = await API.rulesRefresh(id); }
+      catch (err) { r = { ok: false, msg: (err && err.message) || '' }; }
+      if (r && r.tables) applyRulesPayload(r);
+      if (!r || r.ok === false) {
+        const f = ((r && r.refreshed) || [])[0];
+        return toast('bad', '刷新失败', (r && r.msg) || (f && f.error) || '');
+      }
+      return toast('ok', '已刷新规则表', (t && t.name) || '改动立即生效');
+    }
+    if (e.target.closest('[data-rule-del]')) {
+      if (!t) return;
+      const yes = await confirmDialog({
+        icon: '📚', title: `移除「${t.name}」？`,
+        text: '只从规则表列表里去掉，不删来源文件；其它表照常生效。', okText: '移除', danger: true,
+      });
+      if (!yes) return;
+      let r;
+      try { r = await API.rulesRemove(id); }
+      catch (err) { r = { ok: false, msg: (err && err.message) || '' }; }
+      if (!r || r.ok === false) return toast('bad', '移除失败', (r && r.msg) || '');
+      applyRulesPayload(r);
+      toast('ok', '已移除规则表', t.name);
+    }
+  });
   // 桌面收纳：把桌面图标整批挪进一个文件夹（只搬家不删），并可一键还原
   $('#btnStashRun').addEventListener('click', runStash);
   $('#btnStashRestore').addEventListener('click', restoreStash);
@@ -4624,6 +4839,21 @@ function createMockBridge() {
     classifyAll: async () => ({ ok: true, dryRun: true, moved: 0, byGroup: [], moves: [] }),
     classifyUndo: async () => ({ ok: true }),
     classifyList: async () => ({ ok: true, list: [] }),
+    /* 预览模式：规则表只给官方这一张做展示，增删改刷新都不支持 */
+    rulesList: async () => ({
+      ok: true,
+      tables: [{
+        id: 'official', name: '官方规则表（GitHub）', kind: 'github', kindLabel: '官方 GitHub',
+        source: 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json',
+        enabled: true, official: true, version: 10, groupCount: 9, termCount: 0, fetchedAt: 0, error: '',
+      }],
+      summary: { total: 1, active: 1, groups: 9, terms: 0 },
+    }),
+    rulesAdd: async () => ({ ok: false, msg: '预览模式不支持添加规则表' }),
+    rulesSet: async () => ({ ok: false, msg: '预览模式不支持修改规则表' }),
+    rulesRemove: async () => ({ ok: false, msg: '预览模式不支持移除规则表' }),
+    rulesRefresh: async () => ({ ok: false, msg: '预览模式不支持刷新规则表' }),
+    rulesPick: async () => ({ ok: false, canceled: true }),
     /* 预览模式：选背景图直接给一张淡色占位图（浏览器里没有主进程文件对话框） */
     bgPick: async () => ({ ok: true, dataUrl: 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b6cf6"/><stop offset="1" stop-color="#7c5cff"/></linearGradient></defs><rect width="1600" height="900" fill="url(#g)"/></svg>') }),
     restoreItems: async pairs => {

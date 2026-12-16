@@ -5147,6 +5147,183 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     ok(!!hit2 && hit2.name === '软件', '不相关的 .exe 仍落「软件」（没被新关键词误伤）');
   }
 
+  section('v2.0.34 分类规则表（多表 / 第三方 / 网络与本地）');
+  {
+    const rs = require('../src/lib/rulesets');
+    const clsR = require('../src/lib/classify');
+    const storeR2 = require('../src/lib/store');
+    const mainRulesSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const preRulesSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+    const appRulesSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+    const htmlRulesSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    const OFF_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json';
+
+    // ① 归一化：官方表永远存在、永远排第一；第三方只收 url/file，非法项直接丢掉
+    const n0 = rs.normalizeTables([], OFF_URL);
+    ok(n0.length === 1 && n0[0].id === 'official' && n0[0].kind === 'github'
+      && n0[0].source === OFF_URL && n0[0].enabled === true && n0[0].name === rs.OFFICIAL_NAME,
+      '★ 空列表 → 官方 GitHub 表默认启用（排第一）');
+    const n1 = rs.normalizeTables([
+      { id: 't-a', name: '第三方 A', kind: 'url', source: 'https://example.com/rules.json' },
+      { id: 't-b', name: '本地 B', kind: 'file', source: 'D:\\rules\\b.json', enabled: false },
+      { id: 'bad1', name: 'x', kind: 'github', source: 'https://x' },
+      { id: 'bad2', name: 'y', kind: 'url', source: 'ftp://x/rules.json' },
+      { id: 'bad3', name: 'z', kind: 'file', source: '   ' },
+      { id: 't-a', name: '重复 id', kind: 'url', source: 'https://dup.example/rules.json' },
+      { id: 'bad4', name: 'w', kind: 'weird', source: 'D:\\x.json' },
+    ], OFF_URL);
+    ok(n1.length === 3 && n1[0].id === 'official' && n1[1].id === 't-a' && n1[2].id === 't-b',
+      `★ 官方表强制在首位 + 第三方按添加顺序保留（实际 ${n1.map(t => t.id).join(',')}）`);
+    ok(n1[1].enabled === true && n1[2].enabled === false,
+      'enabled 缺省为开、显式 false 保留');
+    ok(n1[2].name === '本地 B' && n1[2].kind === 'file', '本地表路径与名称原样保留');
+    ok(!n1.some(t => /^bad/.test(t.id)), '★ 非法第三方项（github 类型 / 非 http 地址 / 空来源 / 未知类型 / 重复 id）全部丢弃');
+    const n2 = rs.normalizeTables([
+      { id: 'official', name: '我的官方表', kind: 'github', source: 'https://mirror.example/classify.json', enabled: false },
+      { id: 't-x', name: 'X', kind: 'url', source: 'https://x/rules.json' },
+    ], OFF_URL);
+    ok(n2[0].name === '我的官方表' && n2[0].enabled === false && n2[0].source === 'https://mirror.example/classify.json',
+      '★ 官方表被用户改名 / 关闭 / 改镜像地址都保留（不重置）');
+    ok(n2.length === 2 && n2[1].id === 't-x', '其余表顺序不变');
+
+    // ② 默认名 / 校验 / id
+    ok(rs.tableNameFromSource('url', 'https://example.com/rules/my-rules.json') === 'my-rules',
+      '网络表默认名取 JSON 文件名');
+    ok(rs.tableNameFromSource('url', 'https://example.com/') === 'example.com', '路径没有文件名时用域名');
+    ok(rs.tableNameFromSource('file', 'D:\\Rules\\公司规则.JSON') === '公司规则', '本地表默认名取文件名（去 .json 不分大小写）');
+    ok(rs.cleanName('  ' + 'x'.repeat(100) + '  ').length === rs.MAX_NAME, `名称截断到 ${rs.MAX_NAME} 字`);
+    ok(rs.validateSource('url', 'https://a.b/c.json').ok === true
+      && rs.validateSource('url', 'http://a.b/c.json').ok === true, '网络表只认 http/https');
+    ok(rs.validateSource('url', 'ftp://a.b/c.json').ok === false
+      && rs.validateSource('url', 'not a url').ok === false
+      && rs.validateSource('url', '').ok === false, '非法网络地址拒绝');
+    ok(rs.validateSource('file', 'D:\\x\\rules.json').ok === true
+      && rs.validateSource('file', '').ok === false, '本地路径非空即可（存在性由添加时实际读取校验）');
+    const id1 = rs.makeTableId([{ id: 'official' }], 1700000000000);
+    ok(/^t-[a-z0-9]+$/.test(id1), '表 id 只含小写字母数字与连字符');
+    const id2 = rs.makeTableId([{ id: 'official' }, { id: id1 }], 1700000000000);
+    ok(id2 !== id1 && id2.startsWith(id1), '同一毫秒内重复添加会自动加后缀，不撞 id');
+
+    // ③ 合并：启用的表按顺序拼；命中第一个即停（排前面的表优先）；坏表跳过
+    const pA = rs.parseTable(JSON.stringify({ version: 3, rules: [
+      { group: '游戏', icon: '🎮', match: ['sharedword'] },
+    ] }));
+    const pB = rs.parseTable(JSON.stringify({ version: 7, rules: [
+      { group: '工具', icon: '🧰', match: ['sharedword', 'onlyb'] },
+    ] }));
+    ok(!!pA && !!pB, '规则表 JSON 能解析（复用 classify.parseRules）');
+    ok(rs.parseTable('not json') === null && rs.parseTable('{"rules":[]}') === null,
+      '不合法 / 空规则表返回 null');
+    const mergedAB = rs.mergeRules([pA, pB]);
+    ok(mergedAB.version === 7 && mergedAB.rules.length === 2
+      && mergedAB.rules[0].group === '游戏' && mergedAB.rules[1].group === '工具',
+      '合并保留表顺序（A 在前、B 在后）并取最大 version');
+    const fakePath = { type: 'app', path: 'D:\\Apps\\sharedword.exe' };
+    ok(clsR.classifyItem(fakePath, mergedAB).name === '游戏',
+      '★★ 排前面的表先命中（A 的 sharedword → 游戏，不会被 B 抢走）');
+    const mergedBA = rs.mergeRules([pB, pA]);
+    ok(clsR.classifyItem(fakePath, mergedBA).name === '工具',
+      '★★ 调换表顺序后同一个词归 B 的目标组（表顺序就是优先级）');
+    ok(clsR.classifyItem({ type: 'app', path: 'D:\\Apps\\onlyb.exe' }, mergedAB).name === '工具',
+      'A 没命中的词落到 B');
+    const mergedNone = rs.mergeRules([pB]);
+    ok(clsR.classifyItem(fakePath, rs.mergeRules([pA])).name === '游戏'
+      && clsR.classifyItem(fakePath, mergedNone).name === '工具',
+      '★ 只传启用的表：关掉 A 后同一个词改由 B 命中（被关掉的表不参与匹配）');
+    ok(rs.mergeRules([null, { rules: 'x' }, pA]).rules.length === 1, '合并时跳过坏数据');
+    const mergedEmpty = rs.mergeRules([]);
+    ok(Array.isArray(mergedEmpty.rules) && mergedEmpty.rules.length === 0,
+      '全部表关闭 → 空规则表（只剩确定性规则，不报错）');
+    ok(clsR.classifyItem({ type: 'app', path: 'D:\\Steam\\steam.exe' }, mergedEmpty).name === '软件'
+      && clsR.classifyItem({ type: 'folder', path: 'D:\\x' }, mergedEmpty).name === '文件与目录',
+      '★ 空规则表时类型/扩展名等确定性规则照常工作');
+    const st = rs.statsOf(mergedAB);
+    ok(st.groupCount === 2 && st.termCount === 3, '统计：去重组数 + 关键词总数');
+
+    // ④ 迁移：补官方表条目（只跑一次；已有官方条目时保留用户的开关与名字）
+    const c0 = { settings: {} };
+    const e1 = storeR2.ensureRuleTables(c0, OFF_URL);
+    ok(e1.changed === true && e1.added === 1 && Array.isArray(c0.settings.ruleTables)
+      && c0.settings.ruleTables.length === 1
+      && c0.settings.ruleTables[0].id === 'official'
+      && c0.settings.ruleTables[0].source === OFF_URL
+      && c0.settings.ruleTables[0].enabled === true,
+      '★★ 老配置一次性补上官方 GitHub 规则表（默认启用）');
+    ok(c0.settings.ruleTablesRev === storeR2.RULE_TABLES_REV, '迁移版本号落在 settings.ruleTablesRev');
+    ok(storeR2.ensureRuleTables(c0, 'https://other.example/x.json').changed === false
+      && c0.settings.ruleTables.length === 1 && c0.settings.ruleTables[0].source === OFF_URL,
+      '★★ 只跑一次（幂等，不会把用户改过的表重置）');
+    const c1 = { settings: { ruleTables: [
+      { id: 'official', name: '我的官方表', kind: 'github', source: 'https://mirror.example/c.json', enabled: false },
+      { id: 't-1', name: '第三方', kind: 'url', source: 'https://x/rules.json', enabled: true },
+    ] } };
+    ok(storeR2.ensureRuleTables(c1, OFF_URL).changed === false
+      && c1.settings.ruleTables.length === 2 && c1.settings.ruleTables[0].enabled === false
+      && c1.settings.ruleTables[0].name === '我的官方表',
+      '★ 已有官方表条目的配置不覆盖（开关 / 名字 / 来源都保留）');
+    ok(Array.isArray(storeR2.defaultConfig().settings.ruleTables),
+      'defaultConfig 带 ruleTables 数组（默认空，由迁移补官方表）');
+    ok(!('ruleTablesRev' in storeR2.defaultConfig().settings),
+      '★ 默认设置不能带 rev 字段（否则老配置会被标已修正、迁移永不跑）');
+
+    // ⑤ 主进程接线：多表加载 / 缓存 / 合并 / IPC
+    ok(/const rulesets = require\('\.\/lib\/rulesets'\)/.test(mainRulesSrc),
+      'main.js 引入 lib/rulesets');
+    ok(/function rulesDir\(\)[\s\S]{0,120}path\.join\(dataLocation\.dir, 'rules'\)/.test(mainRulesSrc),
+      '★ 规则表缓存放 data/rules/（随配置走）');
+    ok(/function readTableContent\(t\)[\s\S]{0,1400}classify\.builtinRules\(\)/.test(mainRulesSrc),
+      '★ 官方表没有缓存时退回内置兜底表（离线永远可用）');
+    ok(/function readTableContent\(t\)[\s\S]{0,1400}legacyClassifyCachePath\(\)/.test(mainRulesSrc)
+      && /dataLocation\.dir, 'classify\.json'/.test(mainRulesSrc),
+      '★ 兼容旧版 data/classify.json 缓存（升级后不用重新联网也认得规则）');
+    ok(/function rebuildClassifyRules\(cfg\)[\s\S]{0,1400}if \(t\.enabled && r\.parsed\) parts\.push\(r\.parsed\)/.test(mainRulesSrc)
+      && /classifyRules = rulesets\.mergeRules\(parts\)/.test(mainRulesSrc),
+      '★★ 只把「启用」的表合并进 classifyRules（关闭 = 整张表不参与匹配）');
+    ok(/function refreshClassifyRules\(onlyId\)[\s\S]{0,1600}Promise\.all/.test(mainRulesSrc)
+      && /fetchTable\(t\)/.test(mainRulesSrc),
+      '★ 刷新：传 id 只刷一张，不传刷所有已启用的表（并行，失败保留旧缓存）');
+    ['ql:rules:list', 'ql:rules:pick', 'ql:rules:add', 'ql:rules:set', 'ql:rules:remove', 'ql:rules:refresh']
+      .forEach(ch => ok(mainRulesSrc.includes(`ipcMain.handle('${ch}'`), `主进程有 ${ch} 处理器`));
+    ok(/ipcMain\.handle\('ql:rules:remove'[\s\S]{0,400}官方规则表不能移除/.test(mainRulesSrc),
+      '★ 官方表不可移除（只能关闭）');
+    ok(/ipcMain\.handle\('ql:rules:add'[\s\S]{0,2200}这张规则表已经在列表里了/.test(mainRulesSrc)
+      && /最多添加/.test(mainRulesSrc),
+      '★ 添加时判重 + 上限 20 张');
+    ok(/handle\('ql:rules:add'[\s\S]{0,1800}fetchTable\(\{ id, kind, source \}\)/.test(mainRulesSrc)
+      && /文件内容不是合法的规则表 JSON/.test(mainRulesSrc),
+      '★ 添加时先实际读取/拉取校验，坏表不写进配置');
+    ok(/const rt = store\.ensureRuleTables\(c, CLASSIFY_URL\);/.test(mainRulesSrc)
+      && /rt\.changed/.test(mainRulesSrc) && /规则表：/.test(mainRulesSrc),
+      '★ 启动迁移链里接上「规则表」这一步（排在 createWindow 之前并打日志）');
+    ok(/setTimeout\(\(\) => refreshClassifyRules\(\), 4000\)/.test(mainRulesSrc),
+      '★ 启动 4 秒后仍后台刷新已启用的网络表（老行为保留）');
+
+    // ⑥ 渲染层：独立窗口 + 入口 + 操作都走主进程
+    ok(/id="rulesOverlay"/.test(htmlRulesSrc) && /class="modal wide"/.test(htmlRulesSrc),
+      '★ 分类规则表用独立弹窗（.overlay + .modal.wide）');
+    ok(/id="btnRules"/.test(htmlRulesSrc) && /id="rulesList"/.test(htmlRulesSrc)
+      && /id="btnRuleAddNet"/.test(htmlRulesSrc) && /id="btnRuleAddFile"/.test(htmlRulesSrc)
+      && /id="btnRuleRefreshAll"/.test(htmlRulesSrc) && /id="ruleAddBox"/.test(htmlRulesSrc),
+      '★ 设置里有入口按钮；窗口里有列表、加网络/本地表、刷新');
+    ok(/function openRules\(\)[\s\S]{0,260}\$\('#setOverlay'\)\.hidden = true/.test(appRulesSrc)
+      && /\$\('#rulesOverlay'\)\.hidden = false/.test(appRulesSrc),
+      '★ 从设置打开时先关设置面板（与其它弹窗层级规矩一致）');
+    ok(/await API\.rulesSet\(\{ id, enabled: cb\.checked \}\)/.test(appRulesSrc)
+      && /await API\.rulesAdd\(\{ kind: ruleAddMode, source, name \}\)/.test(appRulesSrc)
+      && /await API\.rulesRemove\(id\)/.test(appRulesSrc)
+      && /await API\.rulesRefresh\(id\)/.test(appRulesSrc)
+      && /await API\.rulesRefresh\(\)/.test(appRulesSrc)
+      && /await API\.rulesPick\(\)/.test(appRulesSrc),
+      '★ 启停 / 添加 / 移除 / 单刷 / 全刷 / 选文件全走主进程（渲染层不碰 fs）');
+    ok(/confirmDialog\(\{[\s\S]{0,260}移除/.test(appRulesSrc) && /只从规则表列表里去掉，不删来源文件/.test(appRulesSrc),
+      '★ 移除前先确认（说明不删来源文件）');
+    ok(/rulesList: async \(\) => \(\{[\s\S]{0,600}official: true/.test(appRulesSrc)
+      && /rulesAdd: async \(\) => \(\{ ok: false/.test(appRulesSrc),
+      '预览模式 mock 桥也补了规则表方法（不点开桥就少方法会 TypeError）');
+    ok(!/rulesRefresh[\s\S]{0,80}window\.ql|window\.ql[\s\S]{0,80}rulesRefresh/.test(appRulesSrc),
+      '渲染层没有绕过 API 去直接调 window.ql（预览/桌面统一走 API）');
+  }
+
   section('结果');
   console.log(`  \x1b[32m通过 ${pass}\x1b[0m${fail ? ` / \x1b[31m失败 ${fail}\x1b[0m` : ''}`);
   fs.rmSync(TMP, { recursive: true, force: true });

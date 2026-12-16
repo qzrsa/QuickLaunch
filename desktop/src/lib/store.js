@@ -169,6 +169,10 @@ function defaultConfig() {
       // 智能分类：没指定落点时，导入的快捷方式按确定性信号自动归类。
       // 默认开；关掉后导入一律落「拖入的快捷方式」。一键整理所有项仍是手动动作。
       smartClassify: true,
+      // 分类规则表（v2.0.34）：多张关键词表，启用的按列表顺序合并（官方表在首位）。
+      // 这里留空，首次启动由 ensureRuleTables 把官方 GitHub 表补进来；
+      // 之后用户在「分类规则表」窗口里加/删/开关都只改这份数组。
+      ruleTables: [],
       closeAction: 'tray',
       trayQuick: 'top',
       hoverActions: false,
@@ -805,11 +809,40 @@ function migrateStashGroup(cfg, rules) {
   return out;
 }
 
+const RULE_TABLES_REV = 1;
+
+/**
+ * 分类规则表初始化（v2.0.34）。
+ * 老版本只有写死的单一云端 classify.json；现在改成「规则表列表」：
+ *   - 官方 GitHub 表默认启用（地址由调用方传入，store 不硬编码 URL）
+ *   - 用户可以手动添加第三方网络表 / 本地 JSON 文件并逐张开关
+ * ★ 只跑一次（`settings.ruleTablesRev`）：之后用户删/关/加都不再干预。
+ */
+function ensureRuleTables(cfg, officialUrl) {
+  const out = { changed: false, added: 0, note: '' };
+  if (!cfg || typeof cfg !== 'object') return out;
+  if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
+  if (Number(cfg.settings.ruleTablesRev || 0) >= RULE_TABLES_REV) return out;
+  cfg.settings.ruleTablesRev = RULE_TABLES_REV;
+  const cur = Array.isArray(cfg.settings.ruleTables) ? cfg.settings.ruleTables.slice() : [];
+  if (!cur.some(t => t && t.id === 'official')) {
+    cur.unshift({
+      id: 'official', name: '官方规则表（GitHub）', kind: 'github',
+      source: String(officialUrl || ''), enabled: true,
+    });
+    cfg.settings.ruleTables = cur;
+    out.added = 1;
+    out.changed = true;
+    out.note = '已加入官方分类规则表（GitHub）';
+  }
+  return out;
+}
+
 module.exports = {
   init, load, save, annotate, defaultConfig, buildGroups, ensureGroup, ensureGroupByName, restoreDefaults,
   ensureWebOrder, migrateGroups, migrateFilesGroup, ensureGroupOrder, localizeToolNames, normalizeUrlItems,
-  migrateStashGroup,
-  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, URL_TYPE_REV, STASH_VIEW_REV, TOP_ORDER,
+  migrateStashGroup, ensureRuleTables,
+  WEB_TOP, hostOf, WEB_ORDER_REV, GROUP_REV, FILES_REV, GROUP_ORDER_REV, WIN_NAME_REV, URL_TYPE_REV, STASH_VIEW_REV, RULE_TABLES_REV, TOP_ORDER,
   expandEnv, pathExists, itemOk, uid, newItem,
   configDir, configFile, PALETTE,
 };

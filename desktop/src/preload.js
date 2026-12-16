@@ -57,6 +57,14 @@ contextBridge.exposeInMainWorld('ql', {
   classifyUndo: backupFile => ipcRenderer.invoke('ql:classify:undo', backupFile),
   classifyList: () => ipcRenderer.invoke('ql:classify:list'),
 
+  /* 分类规则表（多表：官方 GitHub 默认 + 第三方网络/本地，可逐张启用/关闭） */
+  rulesList: () => ipcRenderer.invoke('ql:rules:list'),
+  rulesAdd: input => ipcRenderer.invoke('ql:rules:add', input),
+  rulesSet: patch => ipcRenderer.invoke('ql:rules:set', patch),
+  rulesRemove: id => ipcRenderer.invoke('ql:rules:remove', id),
+  rulesRefresh: id => ipcRenderer.invoke('ql:rules:refresh', id),
+  rulesPick: () => ipcRenderer.invoke('ql:rules:pick'),
+
   /* 去重 */
   dupScan: () => ipcRenderer.invoke('ql:dup:scan'),
   dupApply: ids => ipcRenderer.invoke('ql:dup:apply', ids),

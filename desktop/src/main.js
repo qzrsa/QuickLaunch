@@ -16,6 +16,7 @@ const prune = require('./lib/prune');
 const menus = require('./lib/menus');
 const importer = require('./lib/importer');
 const classify = require('./lib/classify');
+const rulesets = require('./lib/rulesets');
 const dedup = require('./lib/dedup');
 const desktopwatch = require('./lib/desktopwatch');
 const stash = require('./lib/stash');
@@ -532,42 +533,222 @@ function sendToPathsFromArgs(argv) {
 
 /* ---------------------------------------------------- 智能分类 */
 
-/** 云端分类表：放仓库 main 分支的 classify.json，改表 push 即生效，不用发版。
- *  ★ 走 raw.githubusercontent.com（不是 release 资产），因为分类规则更新频繁、不该绑版本。 */
+/** 官方分类表：放仓库 main 分支的 classify.json，改表 push 即生效，不用发版。
+ *  ★ 走 raw.githubusercontent.com（不是 release 资产），因为分类规则更新频繁、不该绑版本。
+ *  ★ v2.0.34：规则表改成**多表** —— 这一条只是「官方默认表」的地址；
+ *    用户还能在「分类规则表」窗口里加第三方网络表 / 本地 JSON 文件，逐张启用或关闭。 */
 const CLASSIFY_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json';
 const CLASSIFY_MAX_BYTES = 256 * 1024;
 
-// 内存里的规则表：先内置兜底，读到缓存/云端再替换。
+// 内存里的规则（= 已启用各表按顺序合并后的结果）：先内置兜底，读到缓存/云端再替换。
 let classifyRules = classify.builtinRules();
 
+// 每张表的加载状态（只在内存里，不落配置）：{ version, groupCount, termCount, fetchedAt, error, fetchError }
+const ruleTableStatus = new Map();
+
+function rulesDir() {
+  return path.join(dataLocation.dir, 'rules');
+}
+
+/** 官方表缓存（兼容旧版 data/classify.json：新位置没有时读旧的）。 */
 function classifyCachePath() {
+  return path.join(rulesDir(), 'official.json');
+}
+
+function legacyClassifyCachePath() {
   return path.join(dataLocation.dir, 'classify.json');
 }
 
-/** 读缓存分类表（同步，启动时用）。读不到/不合法就退回内置表。 */
-function loadClassifyRules() {
+function tableCachePath(id) {
+  return path.join(rulesDir(), `${id}.json`);
+}
+
+/** 当前配置里的规则表列表（保证官方表在第一位、字段合法）。 */
+function currentRuleTables(cfg) {
+  const c = cfg || store.load();
+  return rulesets.normalizeTables((c.settings || {}).ruleTables, CLASSIFY_URL);
+}
+
+function readCacheFile(p) {
   try {
-    const r = classify.parseRules(fs.readFileSync(classifyCachePath(), 'utf8'));
-    if (r) classifyRules = r;
-  } catch { /* 没缓存 / 读不到 → 用内置 */ }
+    const st = fs.statSync(p);
+    const parsed = classify.parseRules(fs.readFileSync(p, 'utf8'));
+    if (parsed) return { parsed, from: p, fetchedAt: st.mtimeMs };
+    return { parsed: null, error: '缓存内容不是合法的规则表' };
+  } catch { return { parsed: null, error: '' }; }
+}
+
+/**
+ * 读一张表的「可用内容」（不联网）：
+ *   本地表 → 直接读原文件（读不到/不合法时退上次缓存）
+ *   网络/官方表 → 读 data/rules/<id>.json 缓存；官方表还没有缓存时退回内置表
+ */
+function readTableContent(t) {
+  if (t.kind === 'file') {
+    const fallback = () => {
+      const c = readCacheFile(tableCachePath(t.id));
+      return c.parsed ? c : { parsed: null, error: c.error || '本地文件还没读到过' };
+    };
+    try {
+      const st = fs.statSync(t.source);
+      if (!st.isFile()) return Object.assign(fallback(), { error: '本地路径不是文件' });
+      if (st.size > CLASSIFY_MAX_BYTES) return Object.assign(fallback(), { error: '文件超过 256 KB' });
+      const parsed = classify.parseRules(fs.readFileSync(t.source, 'utf8'));
+      if (parsed) return { parsed, from: t.source, fetchedAt: st.mtimeMs };
+      return Object.assign(fallback(), { error: '内容不是合法的规则表 JSON' });
+    } catch (e) {
+      return Object.assign(fallback(), { error: '本地文件读取失败：' + e.message });
+    }
+  }
+  const cached = readCacheFile(tableCachePath(t.id));
+  if (cached.parsed) return cached;
+  if (t.id === rulesets.OFFICIAL_ID) {
+    const legacy = readCacheFile(legacyClassifyCachePath());
+    if (legacy.parsed) return legacy;
+    return { parsed: classify.builtinRules(), from: 'builtin', fetchedAt: 0 };
+  }
+  return { parsed: null, error: cached.error || '尚未拉取' };
+}
+
+function writeTableCache(id, parsed) {
+  try {
+    fs.mkdirSync(rulesDir(), { recursive: true });
+    fs.writeFileSync(tableCachePath(id),
+      JSON.stringify({ schema: 1, version: parsed.version, rules: parsed.rules }, null, 2), 'utf8');
+    return true;
+  } catch { return false; }
+}
+
+/**
+ * 按当前「已启用」的规则表重建内存规则（官方表读不到缓存时用内置表兜底）。
+ * ★ 禁用某张表 = 它的关键词整张不参与匹配；全部关掉时只剩确定性规则（类型/扩展名/路径）。
+ */
+function rebuildClassifyRules(cfg) {
+  const c = cfg || store.load();
+  const tables = currentRuleTables(c);
+  const parts = [];
+  const seen = new Set();
+  for (const t of tables) {
+    seen.add(t.id);
+    const prev = ruleTableStatus.get(t.id);
+    const r = readTableContent(t);
+    const st = rulesets.statsOf(r.parsed);
+    ruleTableStatus.set(t.id, {
+      version: (r.parsed && r.parsed.version) || 0,
+      groupCount: st.groupCount,
+      termCount: st.termCount,
+      fetchedAt: r.fetchedAt || 0,
+      error: r.error || '',
+      fetchError: (prev && prev.fetchError) || '',
+    });
+    if (t.enabled && r.parsed) parts.push(r.parsed);
+  }
+  for (const id of [...ruleTableStatus.keys()]) {
+    if (!seen.has(id)) ruleTableStatus.delete(id);
+  }
+  classifyRules = rulesets.mergeRules(parts);
   return classifyRules;
 }
 
-/** 后台拉云端分类表并缓存。失败静默（保持当前规则表，离线照样能用内置/缓存）。 */
-function refreshClassifyRules() {
-  try {
-    updater.httpGetBuffer(CLASSIFY_URL, {
-      maxBytes: CLASSIFY_MAX_BYTES, timeout: 8000, ua: 'QuickLaunch-Classify',
-    }).then(buf => {
-      const r = classify.parseRules(buf.toString('utf8'));
-      if (!r) return;                       // 拉到了但结构不对 → 当没拉到，别把缓存冲掉
-      classifyRules = r;
+/** 读缓存规则表（同步，启动时用），按启用的表合并；都读不到就用内置兜底。 */
+function loadClassifyRules() {
+  return rebuildClassifyRules();
+}
+
+/** 拉一张网络表并写缓存。失败不覆盖旧缓存。 */
+function fetchTable(t) {
+  return new Promise(resolve => {
+    try {
+      updater.httpGetBuffer(t.source, {
+        maxBytes: CLASSIFY_MAX_BYTES, timeout: 8000, ua: 'QuickLaunch-Classify',
+      }).then(buf => {
+        const parsed = classify.parseRules(buf.toString('utf8'));
+        if (!parsed) return resolve({ ok: false, error: '拉到的内容不是合法的规则表 JSON' });
+        writeTableCache(t.id, parsed);
+        resolve({ ok: true });
+      }).catch(e => resolve({ ok: false, error: (e && e.message) || '网络错误' }));
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
+    }
+  });
+}
+
+/**
+ * 刷新规则表：传 id 只刷那一张；不传则刷所有「已启用」的表（本地表重新读文件、网络表重新拉）。
+ * 刷新后立刻重建合并规则并返回每张表的结果（失败保留旧缓存，只记错误）。
+ */
+async function refreshClassifyRules(onlyId) {
+  const cfg = store.load();
+  const tables = currentRuleTables(cfg);
+  let targets;
+  if (onlyId) {
+    targets = tables.filter(t => t.id === onlyId);
+    if (!targets.length) return { ok: false, msg: '找不到这张规则表', results: [] };
+  } else {
+    targets = tables.filter(t => t.enabled);
+  }
+  const results = await Promise.all(targets.map(async t => {
+    if (t.kind === 'file') {
+      let err = '';
       try {
-        fs.writeFileSync(classifyCachePath(),
-          JSON.stringify({ schema: 1, version: r.version, rules: r.rules }, null, 2), 'utf8');
-      } catch { /* 缓存写不进就算了，本次运行仍用新表 */ }
-    }).catch(() => { /* 无网 / 404 → 静默用内置/缓存 */ });
-  } catch { /* noop */ }
+        const st = fs.statSync(t.source);
+        if (!st.isFile()) err = '本地路径不是文件';
+        else if (st.size > CLASSIFY_MAX_BYTES) err = '文件超过 256 KB';
+        else {
+          const parsed = classify.parseRules(fs.readFileSync(t.source, 'utf8'));
+          if (!parsed) err = '内容不是合法的规则表 JSON';
+          else writeTableCache(t.id, parsed);
+        }
+      } catch (e) { err = '本地文件读取失败：' + e.message; }
+      return { id: t.id, name: t.name, ok: !err, error: err };
+    }
+    const r = await fetchTable(t);
+    return { id: t.id, name: t.name, ok: r.ok, error: r.error || '' };
+  }));
+  rebuildClassifyRules(cfg);
+  for (const r of results) {
+    const st = ruleTableStatus.get(r.id);
+    if (r.ok) { if (st) st.fetchError = ''; }
+    else if (st) st.fetchError = r.error;
+    else ruleTableStatus.set(r.id, {
+      version: 0, groupCount: 0, termCount: 0, fetchedAt: 0, error: '', fetchError: r.error,
+    });
+  }
+  return { ok: true, results };
+}
+
+/** 「分类规则表」窗口用的列表数据（不联网；状态来自 rebuildClassifyRules）。 */
+function rulesListPayload() {
+  const cfg = store.load();
+  const tables = currentRuleTables(cfg);
+  let active = 0;
+  let terms = 0;
+  const list = tables.map(t => {
+    const st = ruleTableStatus.get(t.id) || {};
+    if (t.enabled) active++;
+    if (t.enabled) terms += st.termCount || 0;
+    return {
+      id: t.id,
+      name: t.name,
+      kind: t.kind,
+      kindLabel: rulesets.KIND_LABEL[t.kind] || t.kind,
+      source: t.source || '',
+      enabled: t.enabled,
+      official: t.id === rulesets.OFFICIAL_ID,
+      version: st.version || 0,
+      groupCount: st.groupCount || 0,
+      termCount: st.termCount || 0,
+      fetchedAt: st.fetchedAt || 0,
+      error: t.enabled ? (st.fetchError || st.error || '') : '',
+    };
+  });
+  const merged = classifyRules && Array.isArray(classifyRules.rules) ? classifyRules.rules : [];
+  const groups = new Set(merged.map(r => r && r.group).filter(Boolean));
+  return {
+    ok: true,
+    tables: list,
+    summary: { total: list.length, active, groups: groups.size, terms },
+  };
 }
 
 /** 一键整理 / 桌面收纳前落一份**完整配置**备份，撤销就是把它写回去。写不出调用方整批放弃。 */
@@ -2572,6 +2753,116 @@ function registerIpc() {
     return { ok: true, list };
   });
 
+  /* ---------------------------------------------------- 分类规则表（多表，v2.0.34）
+     官方 GitHub 表默认启用；可加第三方网络表 / 本地 JSON 文件，逐张启用或关闭。
+     启用的表按列表顺序合并（官方表永远在最前），关键词按顺序命中第一个即停。
+     每次改动立刻重建内存规则 → 下一次导入/整理就用新规则；已有项不会自动挪动。 */
+  ipcMain.handle('ql:rules:list', () => {
+    rebuildClassifyRules();
+    return rulesListPayload();
+  });
+
+  ipcMain.handle('ql:rules:pick', async e => {
+    const w = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showOpenDialog(w, {
+      title: '选择分类规则表（JSON）',
+      properties: ['openFile'],
+      filters: [['规则表 JSON', ['json']], ['所有文件', ['*']]],
+    });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+    return { ok: true, path: r.filePaths[0] };
+  });
+
+  ipcMain.handle('ql:rules:add', async (_e, input) => {
+    const o = input || {};
+    const kind = o.kind === 'file' ? 'file' : (o.kind === 'url' ? 'url' : '');
+    if (!kind) return { ok: false, msg: '规则表类型只能是网络地址或本地文件' };
+    const source = String(o.source || '').trim();
+    const check = rulesets.validateSource(kind, source);
+    if (!check.ok) return { ok: false, msg: check.msg };
+    const cfg = store.load();
+    const tables = currentRuleTables(cfg);
+    if (tables.length >= rulesets.MAX_TABLES) {
+      return { ok: false, msg: `最多添加 ${rulesets.MAX_TABLES} 张规则表` };
+    }
+    const norm = s => String(s || '').trim().replace(/\\/g, '/').toLowerCase();
+    if (tables.some(t => t.kind === kind && norm(t.source) === norm(source))) {
+      return { ok: false, msg: '这张规则表已经在列表里了' };
+    }
+    const id = rulesets.makeTableId(tables, Date.now());
+    const name = rulesets.cleanName(o.name) || rulesets.tableNameFromSource(kind, source);
+
+    if (kind === 'file') {
+      let parsed;
+      try {
+        const st = fs.statSync(source);
+        if (!st.isFile()) return { ok: false, msg: '这个路径不是文件' };
+        if (st.size > CLASSIFY_MAX_BYTES) return { ok: false, msg: '文件超过 256 KB，不像一张规则表' };
+        parsed = classify.parseRules(fs.readFileSync(source, 'utf8'));
+      } catch (e) {
+        return { ok: false, msg: '读取本地文件失败：' + e.message };
+      }
+      if (!parsed) return { ok: false, msg: '文件内容不是合法的规则表 JSON（需要 { rules: [{ group, match: [...] }] }）' };
+      writeTableCache(id, parsed);
+    } else {
+      const r = await fetchTable({ id, kind, source });
+      if (!r.ok) return { ok: false, msg: '拉取失败：' + r.error };
+    }
+
+    cfg.settings.ruleTables = tables.concat([{ id, name, kind, source, enabled: true }]);
+    store.save(cfg);
+    rebuildClassifyRules(cfg);
+    return rulesListPayload();
+  });
+
+  ipcMain.handle('ql:rules:set', (_e, patch) => {
+    const o = patch || {};
+    const id = String(o.id || '');
+    const cfg = store.load();
+    const tables = currentRuleTables(cfg);
+    const t = tables.find(x => x.id === id);
+    if (!t) return { ok: false, msg: '找不到这张规则表' };
+    if ('enabled' in o) t.enabled = o.enabled !== false;
+    if ('name' in o) {
+      const nm = rulesets.cleanName(o.name);
+      if (!nm) return { ok: false, msg: '规则表名称不能为空' };
+      t.name = nm;
+    }
+    cfg.settings.ruleTables = tables;
+    store.save(cfg);
+    rebuildClassifyRules(cfg);
+    return rulesListPayload();
+  });
+
+  ipcMain.handle('ql:rules:remove', (_e, id) => {
+    const rid = String(id || '');
+    if (rid === rulesets.OFFICIAL_ID) return { ok: false, msg: '官方规则表不能移除，只能关闭' };
+    const cfg = store.load();
+    const tables = currentRuleTables(cfg);
+    if (!tables.some(t => t.id === rid)) return { ok: false, msg: '找不到这张规则表' };
+    cfg.settings.ruleTables = tables.filter(t => t.id !== rid);
+    store.save(cfg);
+    ruleTableStatus.delete(rid);
+    try { fs.unlinkSync(tableCachePath(rid)); } catch { /* 没缓存就算了 */ }
+    rebuildClassifyRules(cfg);
+    return rulesListPayload();
+  });
+
+  ipcMain.handle('ql:rules:refresh', async (_e, id) => {
+    const r = await refreshClassifyRules(id ? String(id) : '');
+    const payload = rulesListPayload();
+    if (r.ok === false) return Object.assign(payload, { ok: false, msg: r.msg || '', refreshed: [] });
+    const refreshed = r.results || [];
+    const failed = refreshed.filter(x => !x.ok);
+    if (failed.length) {
+      payload.ok = false;
+      payload.msg = `${failed[0].name}：${failed[0].error || '刷新失败'}`
+        + (failed.length > 1 ? `（另有 ${failed.length - 1} 张失败）` : '');
+    }
+    payload.refreshed = refreshed;
+    return payload;
+  });
+
   ipcMain.handle('ql:settings:set', async (_e, patch) => {
     const cfg = store.load();
     Object.assign(cfg.settings, patch || {});
@@ -2742,7 +3033,9 @@ if (!app.requestSingleInstanceLock()) {
       const u = store.normalizeUrlItems(c);
       // ⑦「桌面收纳」从"装项的组"改成"镜像视图"：历史项按分类归位（v2.0.33）
       const sv = store.migrateStashGroup(c, classifyRules);
-      if (r.changed || m.changed || f.changed || o.changed || n.changed || u.changed || sv.changed) {
+      // ⑧ 分类规则表：补上官方 GitHub 表条目（v2.0.34，之后可加第三方 / 逐张开关）
+      const rt = store.ensureRuleTables(c, CLASSIFY_URL);
+      if (r.changed || m.changed || f.changed || o.changed || n.changed || u.changed || sv.changed || rt.changed) {
         store.save(c);
         if (r.added || r.moved) console.log('[migrate] 网站顺序已修正：' + r.note);
         else if (r.note) console.log('[migrate] ' + r.note);
@@ -2752,6 +3045,7 @@ if (!app.requestSingleInstanceLock()) {
         if (n.note) console.log('[migrate] 工具改名：' + n.note);
         if (u.note) console.log('[migrate] 网址项修正：' + u.note);
         if (sv.note) console.log('[migrate] 收纳视图：' + sv.note);
+        if (rt.note) console.log('[migrate] 规则表：' + rt.note);
       }
     } catch (e) {
       console.warn('[migrate] 迁移失败：', e.message);

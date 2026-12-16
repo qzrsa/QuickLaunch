@@ -459,6 +459,13 @@
               </div>
               <button class="btn sm" id="btnClassifyAll">整理…</button>
             </div>
+            <div class="act-row">
+              <div class="act-txt">
+                <div class="act-t">分类规则表</div>
+                <div class="act-d">智能分类按哪些关键词把软件归到哪个分组。<b>GitHub 官方表</b>默认启用，也可以自己添加第三方表（网络地址或本地 JSON 文件），每张能单独启用/关闭 —— 启用的表按列表顺序匹配、靠前的先命中，改动立即生效（已有项要重新归类请点上面的「整理…」）</div>
+              </div>
+              <button class="btn sm" id="btnRules">管理…</button>
+            </div>
             <div class="snap-box">
               <div class="snap-head">配置快照<span class="muted-note">（整理 / 收纳前自动备份，可随时恢复）</span></div>
               <div id="classifySnapList" class="snap-list"></div>
@@ -758,6 +765,43 @@
       <div class="spacer"></div>
       <button class="btn sm" data-close>取消</button>
       <button class="btn sm primary" id="btnSyncGo">加入启动器</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 分类规则表 ===================== -->
+<div class="overlay" id="rulesOverlay" hidden>
+  <div class="modal wide">
+    <div class="modal-head">
+      <div class="mh-ic">📚</div>
+      <div>
+        <h2>分类规则表</h2>
+        <p id="rulesSub">启用的表按列表顺序匹配，靠前的先命中；官方表永远在最前，不可移除但可以关闭</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="x-btn" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="prune-bar">
+        <button class="btn sm" id="btnRuleAddNet">＋ 网络表…</button>
+        <button class="btn sm" id="btnRuleAddFile">＋ 本地表…</button>
+        <button class="btn sm" id="btnRuleRefreshAll">全部刷新</button>
+        <span class="muted-note">网络表与官方表会缓存到 data/rules，离线也能用上次内容</span>
+      </div>
+      <div class="rule-form" id="ruleAddBox" hidden>
+        <input type="text" id="ruleAddName" maxlength="60" placeholder="名称（可留空，默认用来源名）">
+        <input type="text" id="ruleAddSource" placeholder="https://example.com/rules.json">
+        <button class="btn sm" id="ruleAddPick" hidden>选择文件…</button>
+        <div class="spacer"></div>
+        <button class="btn sm" id="ruleAddCancel">取消</button>
+        <button class="btn sm primary" id="ruleAddOk">添加并启用</button>
+      </div>
+      <div class="scan-list" id="rulesList"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="muted-note" id="rulesSummary"></span>
+      <div class="spacer"></div>
+      <button class="btn sm" data-close>关闭</button>
     </div>
   </div>
 </div>
