@@ -5291,7 +5291,7 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     ok(/handle\('ql:rules:add'[\s\S]{0,1800}fetchTable\(\{ id, kind, source \}\)/.test(mainRulesSrc)
       && /文件内容不是合法的规则表 JSON/.test(mainRulesSrc),
       '★ 添加时先实际读取/拉取校验，坏表不写进配置');
-    ok(/const rt = store\.ensureRuleTables\(c, CLASSIFY_URL\);/.test(mainRulesSrc)
+    ok(/const rt = store\.ensureRuleTables\(c, CLASSIFY_URL, \{ games: STEAM_GAMES_URL, apps: STEAM_APPS_URL \}\);/.test(mainRulesSrc)
       && /rt\.changed/.test(mainRulesSrc) && /规则表：/.test(mainRulesSrc),
       '★ 启动迁移链里接上「规则表」这一步（排在 createWindow 之前并打日志）');
     ok(/setTimeout\(\(\) => refreshClassifyRules\(\), 4000\)/.test(mainRulesSrc),
@@ -5470,14 +5470,14 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
     ok(/maxBytes: STEAM_MAX_BYTES, timeout: 30000/.test(mainS),
       '★ 网络拉取放宽到 16 MB / 30 秒（6 MB Steam 表 8 秒可能拉不完）');
     ok(/if \(parsed\.format === 'steam' && \/\^steam\[-_ \]\?games\?\$\/i\.test\(autoName\)\) autoName = 'Steam 游戏库';/.test(mainS)
-      && /format: parsed\.format === 'steam' \? 'steam' : 'rules'/.test(mainS),
+      && /isSteamFormat\(parsed\.format\) \? parsed\.format : 'rules'/.test(mainS),
       '★ 添加时自动识别格式并落进表条目（默认名 Steam 游戏库）');
-    ok(/if \(t\.format === 'steam' && t\.kind === 'file'\) return false;[\s\S]{0,300}now - st\.mtimeMs >= STEAM_REFRESH_TTL/.test(mainS),
+    ok(/isSteamFormat\(t\.format\) && t\.kind === 'file'\) return false;[\s\S]{0,400}now - st\.mtimeMs >= STEAM_REFRESH_TTL/.test(mainS),
       '★★ 启动自动刷新跳过本地 Steam 表 & 24 小时内拉过的网络 Steam 表（避免每次启动拉/复制 6 MB）');
     ok(/refreshClassifyRules\(id \? String\(id\) : '', \{ force: true \}\)/.test(mainS),
       '★ 手动「刷新 / 全部刷新」强制刷新（不受 TTL 限制）');
-    ok(/steamCount: st\.steamCount \|\| 0,[\s\S]{0,300}dataUpdated: st\.dataUpdated \|\| ''/.test(mainS)
-      && /summary: \{ total: list\.length, active, groups: groups\.size, terms, steamCount: steamGames \}/.test(mainS),
+    ok(/steamCount: st\.steamCount \|\| 0,[\s\S]{0,320}dataUpdated: st\.dataUpdated \|\| ''/.test(mainS)
+      && /summary: \{ total: list\.length, active, groups: groups\.size, terms, steamCount: steamGames, appCount: steamApps \}/.test(mainS),
       '★ 列表 / 汇总把 Steam 条数、数据日期一起给渲染层');
 
     // ⑥ 渲染层展示
@@ -5485,11 +5485,189 @@ function section(t) { console.log(`\n\x1b[1m${t}\x1b[0m`); }
       && /rule-tag steam">Steam 游戏库/.test(appS)
       && /个 Steam 游戏/.test(appS),
       '★ 规则表窗口给 Steam 表打「Steam 游戏库」标签 + 汇总里分开显示游戏数');
-    ok(/if \(t\.steamCount\) bits\.push\(`\$\{Number\(t\.steamCount\)\.toLocaleString\(\)\} 个游戏`\)/.test(appS)
+    ok(/if \(steamCount\) bits\.push\(`\$\{steamCount\.toLocaleString\(\)\} 个\$\{isSteamApps \? '应用' : '游戏'\}`\)/.test(appS)
       && /if \(t\.dataUpdated\) bits\.push\(`数据 \$\{t\.dataUpdated\}`\)/.test(appS),
       '★ 每行显示游戏条数与数据日期（而不是关键词统计）');
     ok(/id="btnRuleAddNet"/.test(htmlS) && /Steam 游戏库/.test(htmlS) && /\.rule-tag\.steam/.test(cssS),
       '★ 入口 / 弹窗说明提到 Steam 游戏库，标签样式已加');
+  }
+
+  section('v2.0.36 Steam 应用库（预置 GitHub 表，默认关闭，命中归软件）');
+  {
+    const rsA = require('../src/lib/rulesets');
+    const clsA = require('../src/lib/classify');
+    const storeA = require('../src/lib/store');
+    const mainA = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const appA = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+    const htmlA = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    const G_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/steam-games.json';
+    const A_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/steam-apps.json';
+    const OFF_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json';
+
+    // ① 解析 steam-apps（{ apps: { appid: { name, type } } }，兼容直接给字符串）
+    const appsP = rsA.parseTable(JSON.stringify({
+      format: 'steam-apps', version: 2, updated: '2026-12-16', total: 7,
+      apps: {
+        '431960': { name: 'Wallpaper Engine', type: 'application' },
+        '365670': { name: 'Blender', type: 'application' },
+        '228980': { name: 'Steamworks Common Redistributables', type: 'tool' },
+        '70': 'Half-Life',
+        '2': { name: '', type: 'config' },
+        'x': { name: 'Bad Key', type: 'game' },
+        '3': '140',
+      },
+    }));
+    ok(appsP && appsP.format === 'steam-apps' && appsP.version === 2 && appsP.updated === '2026-12-16',
+      '★★ 识别 Steam 应用库（format=steam-apps）并带版本 / 数据日期');
+    ok(appsP.count === 5 && appsP.appids.size === 5 && appsP.appids.has('431960') && appsP.appids.has('70')
+      && !appsP.appids.has('2') && !appsP.appids.has('x'),
+      '★ 有效条目计数：跳过空名 / 非数字 appid，字符串名称也收');
+    ok(appsP.names.has('wallpaperengine') && appsP.names.has('steamworkscommonredistributables')
+      && !appsP.names.has('blender') && !appsP.names.has('140'),
+      '★ 应用名索引同样过辨识度过滤（单英文词 Blender / 短名 140 只留 appid）');
+    const noTagApps = rsA.parseTable(JSON.stringify({ apps: { '431960': { name: 'Wallpaper Engine' } } }));
+    ok(noTagApps && noTagApps.format === 'steam-apps' && noTagApps.count === 1,
+      '★ 没有 format 字段时按 apps 对象自动识别');
+    ok(rsA.parseTable(JSON.stringify({ format: 'steam-apps', apps: {} })) === null
+      && rsA.parseTable(JSON.stringify({ format: 'steam-apps', apps: [] })) === null
+      && rsA.parseTable(JSON.stringify({ apps: { '431960': { name: '' }, 'x': 'Bad' } })) === null,
+      '空 apps / 数组 / 全无效 → 不合法');
+    ok(rsA.parseTable(JSON.stringify({ format: 'steam-games', games: { '570': 'Dota 2' } })).format === 'steam'
+      && rsA.parseTable(JSON.stringify({ format: 'steam-apps', apps: { '431960': 'Wallpaper Engine' } })).format === 'steam-apps',
+      '两种 Steam 库各自识别，不串格式');
+    const stA = rsA.statsOf(appsP);
+    ok(stA.appCount === 5 && stA.steamCount === 0 && stA.termCount === 0 && stA.groupCount === 0,
+      '★ 应用库统计只算 appCount（与游戏库的 steamCount 分开）');
+
+    // ② 合并：steam（游戏）与 steamApps（应用）两个独立索引
+    const gamesP = rsA.parseTable(JSON.stringify({ format: 'steam-games', games: { '570': 'Dota 2', '730': 'Counter-Strike 2' } }));
+    const merged = rsA.mergeRules([gamesP, appsP]);
+    ok(merged.steam && merged.steam.appids.has('570') && merged.steamApps && merged.steamApps.appids.has('431960')
+      && merged.steamApps.names.has('wallpaperengine') && merged.steamApps.count === 5 && merged.steam.count === 2,
+      '★★ mergeRules 同时产出 steam（游戏）与 steamApps（应用）两个索引');
+    ok(rsA.mergeRules([gamesP]).steamApps === undefined && rsA.mergeRules([appsP]).steam === undefined,
+      '没启用的那类表不产生对应索引字段（老引擎行为不变）');
+    const appsP2 = rsA.parseTable(JSON.stringify({ apps: { '431960': { name: 'Wallpaper Engine' }, '365670': { name: 'Blender' } } }));
+    const mergedTwo = rsA.mergeRules([appsP, appsP2]);
+    ok(mergedTwo.steamApps.count === 7 && mergedTwo.steamApps.appids.has('365670'), '多张应用库表合并（Set 并集）');
+    ok(rsA.normalizeTables([
+      { id: 't-sa', name: 'SA', kind: 'url', source: 'https://x/steam-apps.json', format: 'steam-apps', enabled: false },
+    ], OFF_URL)[1].format === 'steam-apps', 'normalizeTables 保留 steam-apps 格式');
+
+    // ③ classifyItem：apps 命中归「软件」，包括 steam:// 里其实是应用的（不再一律当游戏）
+    const gameN = '游戏';
+    const softN = '软件';
+    ok(clsA.classifyItem({ type: 'url', path: 'steam://rungameid/431960' }, merged).name === softN,
+      '★★ steam://rungameid/431960（Wallpaper Engine，在应用库里）→ 软件，不再当游戏');
+    ok(clsA.classifyItem({ type: 'url', path: 'steam://run/365670' }, merged).name === softN,
+      '★ steam://run/365670（Blender）→ 软件');
+    ok(clsA.classifyItem({ type: 'url', path: 'steam://rungameid/570' }, merged).name === gameN,
+      '★★ 游戏库里的 steam://rungameid/570（Dota 2）仍归游戏');
+    ok(clsA.classifyItem({ type: 'url', path: 'steam://rungameid/999999999' }, merged).name === gameN,
+      '不在应用库里的 steam:// 链接维持原行为（游戏）');
+    ok(clsA.classifyItem({ type: 'url', path: 'https://example.com' }, merged).name === '网站',
+      '普通网址仍归网站');
+    ok(clsA.classifyItem({ type: 'app', path: 'C:\\Program Files\\Steam\\steam.exe', args: '-applaunch 431960' }, merged).name === softN
+      && clsA.classifyItem({ type: 'app', path: 'C:\\Program Files\\Steam\\steam.exe', args: '-applaunch 570' }, merged).name === gameN,
+      '★★ 启动参数 -applaunch：应用库 appid → 软件；游戏库 appid → 游戏');
+    ok(clsA.classifyItem({ type: 'app', path: 'D:\\Software\\Wallpaper Engine\\wallpaper32.exe' }, merged).name === softN
+      && clsA.classifyItem({ type: 'app', path: 'D:\\Software\\Steamworks Common Redistributables\\x.exe' }, merged).name === softN,
+      '★ 目录/文件名命中应用库多词名字（Wallpaper Engine / Steamworks Common Redistributables）→ 软件');
+    ok(clsA.matchSteam({ path: 'D:\\Software\\Blender 4.2\\blender.exe' }, merged.steamApps) === false
+      && clsA.classifyItem({ type: 'app', path: 'D:\\Software\\Blender 4.2\\blender.exe' }, merged).name === softN,
+      '★ 单英文词 Blender 不进名字索引（靠 appid / 兜底落软件，不按名字乱匹配）');
+    ok(clsA.classifyItem({ type: 'app', path: 'D:\\Games\\Dota 2\\dota2.exe' }, merged).name === gameN,
+      '游戏库名字匹配不受影响');
+    ok(clsA.classifyItem({ type: 'app', path: 'D:\\MyTools\\notes.exe' }, merged).name === softN,
+      '通用词碰撞防护仍生效（notes 不在任何名字索引）');
+    ok(clsA.classifyItem({ type: 'url', path: 'steam://rungameid/431960' }, rsA.mergeRules([gamesP])).name === gameN,
+      '没有启用应用库时 steam:// 链接照旧归游戏（兼容）');
+    ok(clsA.classifyItem({ type: 'app', path: 'C:\\Program Files\\Steam\\steam.exe', args: '-applaunch 431960' }, rsA.mergeRules([appsP])).name === softN
+      && clsA.classifyItem({ type: 'url', path: 'steam://rungameid/431960' }, rsA.mergeRules([appsP])).name === softN,
+      '只启用应用库时 appid 也能命中 → 软件');
+
+    // ④ store.ensureRuleTables：预置两张 GitHub 表，默认关闭（rev 2，只跑一次）
+    ok(storeA.RULE_TABLES_REV === 2, '★ 迁移版本升到 2（老配置也会补上两张 Steam 预设表）');
+    const cA = { settings: {} };
+    const eA = storeA.ensureRuleTables(cA, OFF_URL, { games: G_URL, apps: A_URL });
+    const tsA = cA.settings.ruleTables || [];
+    ok(eA.changed === true && eA.added === 3 && tsA.length === 3
+      && tsA[0].id === 'official' && tsA[0].enabled === true && tsA[0].format === 'rules',
+      '★★ 老配置一次性补：官方表（启用）+ Steam 游戏库 + Steam 应用库');
+    const gT = tsA.find(t => t.id === 'steam-games');
+    const aT = tsA.find(t => t.id === 'steam-apps');
+    ok(gT && gT.kind === 'url' && gT.source === G_URL && gT.enabled === false && gT.format === 'steam'
+      && gT.name === 'Steam 游戏库（GitHub）',
+      '★★ Steam 游戏库预设：网络表、GitHub raw 地址、默认关闭、format=steam');
+    ok(aT && aT.kind === 'url' && aT.source === A_URL && aT.enabled === false && aT.format === 'steam-apps'
+      && aT.name === 'Steam 应用库（GitHub）',
+      '★★ Steam 应用库预设：网络表、GitHub raw 地址、默认关闭、format=steam-apps');
+    ok(cA.settings.ruleTablesRev === 2
+      && storeA.ensureRuleTables(cA, OFF_URL, { games: G_URL, apps: A_URL }).changed === false
+      && cA.settings.ruleTables.length === 3,
+      '★★ 幂等：只补一次，之后不会重复添加或重置开关');
+    const cOld = { settings: { ruleTablesRev: 1, ruleTables: [
+      { id: 'official', name: '我的官方表', kind: 'github', source: OFF_URL, enabled: true, format: 'rules' },
+      { id: 't-1', name: '第三方', kind: 'url', source: 'https://x/rules.json', enabled: false, format: 'rules' },
+    ] } };
+    storeA.ensureRuleTables(cOld, OFF_URL, { games: G_URL, apps: A_URL });
+    ok(cOld.settings.ruleTables.length === 4 && cOld.settings.ruleTables[0].name === '我的官方表'
+      && cOld.settings.ruleTables[1].id === 't-1'
+      && cOld.settings.ruleTables.some(t => t.id === 'steam-games' && t.enabled === false),
+      '★ rev 1 配置升级：保留用户已有表 / 名字 / 开关，只追加两张默认关闭的 Steam 表');
+    const cDup = { settings: { ruleTables: [
+      { id: 'official', name: '官方', kind: 'github', source: OFF_URL, enabled: true },
+      { id: 't-x', name: '手加的', kind: 'url', source: G_URL, enabled: true },
+    ] } };
+    storeA.ensureRuleTables(cDup, OFF_URL, { games: G_URL, apps: A_URL });
+    ok(cDup.settings.ruleTables.filter(t => String(t.source).includes('steam-games.json')).length === 1
+      && cDup.settings.ruleTables.some(t => t.id === 'steam-apps' && t.enabled === false),
+      '已有同源地址的表不重复预置（只补缺的那张）');
+    const cRemoved = { settings: { ruleTablesRev: 2, ruleTables: [{ id: 'official', name: '官方', kind: 'github', source: OFF_URL, enabled: true }] } };
+    ok(storeA.ensureRuleTables(cRemoved, OFF_URL, { games: G_URL, apps: A_URL }).changed === false
+      && cRemoved.settings.ruleTables.length === 1,
+      '已迁过的配置（rev 2）不再补回用户移除过的预置表');
+    const cNoSteam = { settings: {} };
+    storeA.ensureRuleTables(cNoSteam, OFF_URL);
+    ok(cNoSteam.settings.ruleTables.length === 1 && cNoSteam.settings.ruleTables[0].id === 'official',
+      '不传 Steam 地址时只补官方表（旧调用/旧测试兼容）');
+
+    // ⑤ 主进程：预设地址、格式识别、启用时拉最新覆盖、列表/汇总计数
+    ok(/const STEAM_GAMES_URL = 'https:\/\/raw\.githubusercontent\.com\/qzrsa\/QuickLaunch\/main\/steam-games\.json';/.test(mainA)
+      && /const STEAM_APPS_URL = 'https:\/\/raw\.githubusercontent\.com\/qzrsa\/QuickLaunch\/main\/steam-apps\.json';/.test(mainA),
+      '★★ main.js 内置两张 GitHub raw 预设地址（steam-games / steam-apps）');
+    ok(/function isSteamFormat\(f\) \{\s*return f === 'steam' \|\| f === 'steam-apps';/.test(mainA)
+      && /store\.ensureRuleTables\(c, CLASSIFY_URL, \{ games: STEAM_GAMES_URL, apps: STEAM_APPS_URL \}\)/.test(mainA),
+      '★ 启动迁移把预设地址传给 store（ran 在 createWindow 之前）');
+    ok(/if \(parsed\.format === 'steam-apps' && \/\^steam\[-_ \]\?apps\?\$\/i\.test\(autoName\)\) autoName = 'Steam 应用库';/.test(mainA)
+      && /isSteamFormat\(parsed\.format\) \? parsed\.format : 'rules'/.test(mainA),
+      '★ 添加 Steam 应用库时落 format=steam-apps（来源名 steam-apps.json 默认叫「Steam 应用库」）');
+    ok(/ipcMain\.handle\('ql:rules:set', async[\s\S]{0,1600}if \(justEnabled && t\.kind === 'url' && isSteamFormat\(t\.format\)\)[\s\S]{0,400}await refreshClassifyRules\(t\.id, \{ force: true \}\)/.test(mainA),
+      '★★ 手动启用 Steam 网络表且没缓存/缓存过期 → 立刻从 GitHub 拉最新并覆盖缓存');
+    ok(/function rebuildClassifyRules[\s\S]{0,1600}appCount: st\.appCount \|\| 0/.test(mainA)
+      && /function rulesListPayload[\s\S]{0,900}steamApps \+= st\.appCount \|\| 0/.test(mainA)
+      && /summary: \{ total: list\.length, active, groups: groups\.size, terms, steamCount: steamGames, appCount: steamApps \}/.test(mainA),
+      '★ 应用库条数单独记 appCount，随列表/汇总给渲染层');
+    ok(/function refreshClassifyRules[\s\S]{0,1400}isSteamFormat\(t\.format\) && t\.kind === 'file'[\s\S]{0,400}isSteamFormat\(t\.format\)/.test(mainA),
+      '★ 自动刷新 TTL 同样覆盖应用库（本地跳过、网络 24 小时最多拉一次）');
+    ok(/内容不是合法的规则表、Steam 游戏库或 Steam 应用库 JSON/.test(mainA)
+      && /Steam 游戏库\/应用库上限 16 MB/.test(mainA),
+      '错误文案覆盖两种 Steam 库');
+
+    // ⑥ 渲染层：Steam 应用库标签 / 条数 / 汇总，预览 mock 也带两张预置表
+    ok(/const isSteamApps = t\.format === 'steam-apps'/.test(appA)
+      && /rule-tag steam apps">Steam 应用库/.test(appA)
+      && /个\$\{isSteamApps \? '应用' : '游戏'\}/.test(appA),
+      '★★ 规则表窗口给 Steam 应用库打标签、条数显示「N 个应用」');
+    ok(/个 Steam 应用/.test(appA) && /appCount/.test(appA),
+      '★ 汇总分开显示 Steam 游戏 / Steam 应用数量');
+    ok(/steam-games', name: 'Steam 游戏库（GitHub）'/.test(appA)
+      && /steam-apps', name: 'Steam 应用库（GitHub）'/.test(appA)
+      && /summary: \{ total: 3, active: 1, groups: 9, terms: 0, steamCount: 0, appCount: 0 \}/.test(appA),
+      '预览 mock 桥补上两张 Steam 预置表（含 Steam 应用库示例）');
+    ok(/Steam 应用库/.test(htmlA) && /默认关闭|默认关闭，手动启用/.test(htmlA)
+      && /以拉最新|拉最新覆盖缓存|从 GitHub 拉最新/.test(htmlA),
+      '设置说明 / 弹窗文案提到 Steam 应用库与 GitHub 预设（默认关闭、启用/刷新拉最新）');
   }
 
   section('结果');

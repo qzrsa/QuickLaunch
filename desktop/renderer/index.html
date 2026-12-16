@@ -462,7 +462,7 @@
             <div class="act-row">
               <div class="act-txt">
                 <div class="act-t">分类规则表</div>
-                <div class="act-d">智能分类按哪些关键词把软件归到哪个分组。<b>GitHub 官方表</b>默认启用，也可以自己添加第三方表（网络地址或本地 JSON 文件）—— 关键词表按列表顺序匹配，也支持 <b>Steam 游戏库</b>（<code>games: appid → 名称</code>，按 appid 匹配，或按安装目录/文件名精确匹配 —— 名字只认多词/中文游戏名，避免通用词误伤），每张能单独启用/关闭，改动立即生效（已有项要重新归类请点上面的「整理…」）</div>
+                <div class="act-d">智能分类按哪些关键词把软件归到哪个分组。<b>GitHub 官方表</b>默认启用，也可以自己添加第三方表（网络地址或本地 JSON 文件）—— 关键词表按列表顺序匹配，也支持 <b>Steam 游戏库 / Steam 应用库</b>（<code>games/apps: appid → 名称</code>）：内置两张 GitHub 预设表（默认关闭，手动启用，启用时拉最新覆盖缓存），游戏库命中归「游戏」、应用库（非游戏条目，如 Wallpaper Engine / Blender / SteamVR）命中归「软件」；每张能单独启用/关闭，改动立即生效（已有项要重新归类请点上面的「整理…」）</div>
               </div>
               <button class="btn sm" id="btnRules">管理…</button>
             </div>
@@ -776,7 +776,7 @@
       <div class="mh-ic">📚</div>
       <div>
         <h2>分类规则表</h2>
-        <p id="rulesSub">关键词表按列表顺序匹配（靠前的先命中）；Steam 游戏库按 appid 匹配，或按安装目录/文件名精确匹配（名字只认多词/中文游戏名，避免通用词误伤）；官方表永远在最前，不可移除但可以关闭</p>
+        <p id="rulesSub">关键词表按列表顺序匹配（靠前的先命中）；Steam 游戏库 / 应用库按 appid 匹配，或按安装目录/文件名精确匹配（名字只认多词/中文名，避免通用词误伤；游戏库归「游戏」、应用库归「软件」，内置两张 GitHub 预设默认关闭，启用/刷新会从 GitHub 拉最新）；官方表永远在最前，不可移除但可以关闭</p>
       </div>
       <div class="spacer"></div>
       <button class="x-btn" data-close>✕</button>

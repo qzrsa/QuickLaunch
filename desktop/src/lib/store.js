@@ -809,16 +809,17 @@ function migrateStashGroup(cfg, rules) {
   return out;
 }
 
-const RULE_TABLES_REV = 1;
+const RULE_TABLES_REV = 2;
 
 /**
- * 分类规则表初始化（v2.0.34）。
+ * 分类规则表初始化（v2.0.34 起；v2.0.36 预置 Steam 游戏库 / 应用库）。
  * 老版本只有写死的单一云端 classify.json；现在改成「规则表列表」：
  *   - 官方 GitHub 表默认启用（地址由调用方传入，store 不硬编码 URL）
+ *   - v2.0.36：预置两张 GitHub 网络表（Steam 游戏库 / Steam 应用库），**默认关闭**，用户手动启用
  *   - 用户可以手动添加第三方网络表 / 本地 JSON 文件并逐张开关
  * ★ 只跑一次（`settings.ruleTablesRev`）：之后用户删/关/加都不再干预。
  */
-function ensureRuleTables(cfg, officialUrl) {
+function ensureRuleTables(cfg, officialUrl, steamUrl) {
   const out = { changed: false, added: 0, note: '' };
   if (!cfg || typeof cfg !== 'object') return out;
   if (!cfg.settings || typeof cfg.settings !== 'object') cfg.settings = {};
@@ -834,6 +835,30 @@ function ensureRuleTables(cfg, officialUrl) {
     out.added = 1;
     out.changed = true;
     out.note = '已加入官方分类规则表（GitHub）';
+  }
+  const presets = [
+    { id: 'steam-games', name: 'Steam 游戏库（GitHub）', kind: 'url', source: steamUrl && steamUrl.games, enabled: false, format: 'steam' },
+    { id: 'steam-apps', name: 'Steam 应用库（GitHub）', kind: 'url', source: steamUrl && steamUrl.apps, enabled: false, format: 'steam-apps' },
+  ];
+  let addedSteam = 0;
+  for (const p of presets) {
+    const src = String(p.source || '').trim();
+    if (!/^https?:\/\//i.test(src)) continue;
+    p.source = src;
+    const dup = cur.some(t => t && (t.id === p.id
+      || (t.kind === 'url' && String(t.source || '').trim().replace(/\\/g, '/').toLowerCase() === src.replace(/\\/g, '/').toLowerCase())));
+    if (dup) continue;
+    // 放在已有表之后：Steam 表是独立索引，不影响关键词表的顺序优先级
+    cur.push(p);
+    addedSteam++;
+  }
+  if (addedSteam) {
+    cfg.settings.ruleTables = cur;
+    out.added += addedSteam;
+    out.changed = true;
+    out.note = out.note
+      ? `${out.note}；并预置「Steam 游戏库」「Steam 应用库」（默认关闭，手动启用）`
+      : '已预置「Steam 游戏库」「Steam 应用库」（默认关闭，手动启用）';
   }
   return out;
 }

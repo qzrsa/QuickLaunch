@@ -540,9 +540,18 @@ function sendToPathsFromArgs(argv) {
  *  ★ v2.0.35：除关键词表外，还支持 **Steam 游戏库表**（{ games: { appid: 名称 } }）：
  *    体积大（全量 6 MB），单独给 16 MB 上限；启动自动刷新按 24 小时 TTL，避免每次启动都拉 6 MB。 */
 const CLASSIFY_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/classify.json';
+/* ★ v2.0.36：两张预置的 Steam 表（同仓库 main 分支；规则表窗口里默认列出、默认关闭，手动启用）。
+   steam-games = 游戏（appid/名字命中归「游戏」）；steam-apps = 非游戏条目（命中归「软件」）。 */
+const STEAM_GAMES_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/steam-games.json';
+const STEAM_APPS_URL = 'https://raw.githubusercontent.com/qzrsa/QuickLaunch/main/steam-apps.json';
 const CLASSIFY_MAX_BYTES = 256 * 1024;
 const STEAM_MAX_BYTES = 16 * 1024 * 1024;
 const STEAM_REFRESH_TTL = 24 * 60 * 60 * 1000;
+
+/** 是不是 Steam 索引类表（游戏库 / 应用库）：体积大、TTL 刷新、按格式落条目。 */
+function isSteamFormat(f) {
+  return f === 'steam' || f === 'steam-apps';
+}
 
 // 内存里的规则（= 已启用各表按顺序合并后的结果）：先内置兜底，读到缓存/云端再替换。
 let classifyRules = classify.builtinRules();
@@ -576,13 +585,13 @@ function currentRuleTables(cfg) {
   return rulesets.normalizeTables((c.settings || {}).ruleTables, CLASSIFY_URL);
 }
 
-/** 解析一张表文本：识别关键词表 / Steam 游戏库，并按格式校验大小上限。 */
+/** 解析一张表文本：识别关键词表 / Steam 游戏库 / Steam 应用库，并按格式校验大小上限。 */
 function parseTableText(text) {
   const bytes = Buffer.byteLength(String(text || ''), 'utf8');
   const parsed = rulesets.parseTable(text);
-  if (!parsed) return { ok: false, error: '内容不是合法的规则表或 Steam 游戏库 JSON' };
+  if (!parsed) return { ok: false, error: '内容不是合法的规则表、Steam 游戏库或 Steam 应用库 JSON' };
   if (parsed.format === 'rules' && bytes > CLASSIFY_MAX_BYTES) {
-    return { ok: false, error: '规则表超过 256 KB（可拆成多张表；Steam 游戏库上限 16 MB）' };
+    return { ok: false, error: '规则表超过 256 KB（可拆成多张表；Steam 游戏库/应用库上限 16 MB）' };
   }
   return { ok: true, parsed };
 }
@@ -656,7 +665,7 @@ function rebuildClassifyRules(cfg) {
     const prev = ruleTableStatus.get(t.id);
     if (!t.enabled) {
       ruleTableStatus.set(t.id, prev ? Object.assign({}, prev) : {
-        format: t.format || 'rules', version: 0, groupCount: 0, termCount: 0, steamCount: 0,
+        format: t.format || 'rules', version: 0, groupCount: 0, termCount: 0, steamCount: 0, appCount: 0,
         dataUpdated: '', fetchedAt: 0, error: '', fetchError: '',
       });
       continue;
@@ -669,6 +678,7 @@ function rebuildClassifyRules(cfg) {
       groupCount: st.groupCount,
       termCount: st.termCount,
       steamCount: st.steamCount || 0,
+      appCount: st.appCount || 0,
       dataUpdated: (r.parsed && r.parsed.updated) || '',
       fetchedAt: r.fetchedAt || 0,
       error: r.error || '',
@@ -725,12 +735,12 @@ async function refreshClassifyRules(onlyId, opts = {}) {
     if (!opts.force) {
       const now = Date.now();
       targets = targets.filter(t => {
-        if (t.format === 'steam' && t.kind === 'file') return false;  // 启动时 rebuild 已直接读源文件
-        if (t.format === 'steam') {
+        if (isSteamFormat(t.format) && t.kind === 'file') return false;  // 启动时 rebuild 已直接读源文件
+        if (isSteamFormat(t.format)) {
           try {
             const st = fs.statSync(tableCachePath(t.id));
             return now - st.mtimeMs >= STEAM_REFRESH_TTL;
-          } catch { return true; }
+          } catch { return true; }   // 没缓存（刚启用 / 还没拉过）→ 启动后 4 秒去拉
         }
         return true;   // 普通关键词表照旧每次启动都后台刷新
       });
@@ -761,7 +771,7 @@ async function refreshClassifyRules(onlyId, opts = {}) {
     if (r.ok) { if (st) st.fetchError = ''; }
     else if (st) st.fetchError = r.error;
     else ruleTableStatus.set(r.id, {
-      format: '', version: 0, groupCount: 0, termCount: 0, steamCount: 0, dataUpdated: '',
+      format: '', version: 0, groupCount: 0, termCount: 0, steamCount: 0, appCount: 0, dataUpdated: '',
       fetchedAt: 0, error: '', fetchError: r.error,
     });
   }
@@ -775,12 +785,14 @@ function rulesListPayload() {
   let active = 0;
   let terms = 0;
   let steamGames = 0;
+  let steamApps = 0;
   const list = tables.map(t => {
     const st = ruleTableStatus.get(t.id) || {};
     if (t.enabled) {
       active++;
       terms += st.termCount || 0;
       steamGames += st.steamCount || 0;
+      steamApps += st.appCount || 0;
     }
     return {
       id: t.id,
@@ -795,6 +807,7 @@ function rulesListPayload() {
       groupCount: st.groupCount || 0,
       termCount: st.termCount || 0,
       steamCount: st.steamCount || 0,
+      appCount: st.appCount || 0,
       dataUpdated: st.dataUpdated || '',
       fetchedAt: st.fetchedAt || 0,
       error: t.enabled ? (st.fetchError || st.error || '') : '',
@@ -805,7 +818,7 @@ function rulesListPayload() {
   return {
     ok: true,
     tables: list,
-    summary: { total: list.length, active, groups: groups.size, terms, steamCount: steamGames },
+    summary: { total: list.length, active, groups: groups.size, terms, steamCount: steamGames, appCount: steamApps },
   };
 }
 
@@ -2856,7 +2869,7 @@ function registerIpc() {
       try {
         const st = fs.statSync(source);
         if (!st.isFile()) return { ok: false, msg: '这个路径不是文件' };
-        if (st.size > STEAM_MAX_BYTES) return { ok: false, msg: '文件超过 16 MB，不像规则表或 Steam 游戏库' };
+        if (st.size > STEAM_MAX_BYTES) return { ok: false, msg: '文件超过 16 MB，不像规则表、Steam 游戏库或 Steam 应用库' };
         text = fs.readFileSync(source, 'utf8');
       } catch (e) {
         return { ok: false, msg: '读取本地文件失败：' + e.message };
@@ -2867,7 +2880,7 @@ function registerIpc() {
           ok: false,
           msg: pr.error.includes('规则表超过')
             ? pr.error
-            : '文件内容不是合法的规则表 JSON（支持 { rules: [{ group, match: [...] }] } 或 Steam 游戏库 { games: { appid: 名称 } }）',
+            : '文件内容不是合法的规则表 JSON（支持 { rules: [{ group, match: [...] }] }、Steam 游戏库 { games: { appid: 名称 } } 或 Steam 应用库 { apps: { appid: { name, type } } }）',
         };
       }
       parsed = pr.parsed;
@@ -2880,23 +2893,30 @@ function registerIpc() {
 
     let autoName = rulesets.tableNameFromSource(kind, source);
     if (parsed.format === 'steam' && /^steam[-_ ]?games?$/i.test(autoName)) autoName = 'Steam 游戏库';
+    if (parsed.format === 'steam-apps' && /^steam[-_ ]?apps?$/i.test(autoName)) autoName = 'Steam 应用库';
     const name = rulesets.cleanName(o.name) || autoName;
     cfg.settings.ruleTables = tables.concat([{
-      id, name, kind, source, enabled: true, format: parsed.format === 'steam' ? 'steam' : 'rules',
+      id, name, kind, source, enabled: true,
+      format: isSteamFormat(parsed.format) ? parsed.format : 'rules',
     }]);
     store.save(cfg);
     rebuildClassifyRules(cfg);
     return rulesListPayload();
   });
 
-  ipcMain.handle('ql:rules:set', (_e, patch) => {
+  ipcMain.handle('ql:rules:set', async (_e, patch) => {
     const o = patch || {};
     const id = String(o.id || '');
     const cfg = store.load();
     const tables = currentRuleTables(cfg);
     const t = tables.find(x => x.id === id);
     if (!t) return { ok: false, msg: '找不到这张规则表' };
-    if ('enabled' in o) t.enabled = o.enabled !== false;
+    let justEnabled = false;
+    if ('enabled' in o) {
+      const want = o.enabled !== false;
+      justEnabled = want && !t.enabled;
+      t.enabled = want;
+    }
     if ('name' in o) {
       const nm = rulesets.cleanName(o.name);
       if (!nm) return { ok: false, msg: '规则表名称不能为空' };
@@ -2905,6 +2925,16 @@ function registerIpc() {
     cfg.settings.ruleTables = tables;
     store.save(cfg);
     rebuildClassifyRules(cfg);
+    // ★ v2.0.36：手动启用一张 Steam 网络表（预置的 GitHub 表默认关闭）时，若还没缓存或缓存已过期，
+    //   立刻从来源拉最新并覆盖缓存（就是用户点启用就拿到最新，不必再去点「刷新」）
+    if (justEnabled && t.kind === 'url' && isSteamFormat(t.format)) {
+      let need = true;
+      try {
+        const st = fs.statSync(tableCachePath(t.id));
+        need = Date.now() - st.mtimeMs >= STEAM_REFRESH_TTL;
+      } catch { need = true; }
+      if (need) await refreshClassifyRules(t.id, { force: true });
+    }
     return rulesListPayload();
   });
 
@@ -3108,8 +3138,8 @@ if (!app.requestSingleInstanceLock()) {
       const u = store.normalizeUrlItems(c);
       // ⑦「桌面收纳」从"装项的组"改成"镜像视图"：历史项按分类归位（v2.0.33）
       const sv = store.migrateStashGroup(c, classifyRules);
-      // ⑧ 分类规则表：补上官方 GitHub 表条目（v2.0.34，之后可加第三方 / 逐张开关）
-      const rt = store.ensureRuleTables(c, CLASSIFY_URL);
+      // ⑧ 分类规则表：补上官方 GitHub 表条目（v2.0.34）+ 预置 Steam 游戏库 / 应用库网络表（v2.0.36，默认关闭）
+      const rt = store.ensureRuleTables(c, CLASSIFY_URL, { games: STEAM_GAMES_URL, apps: STEAM_APPS_URL });
       if (r.changed || m.changed || f.changed || o.changed || n.changed || u.changed || sv.changed || rt.changed) {
         store.save(c);
         if (r.added || r.moved) console.log('[migrate] 网站顺序已修正：' + r.note);

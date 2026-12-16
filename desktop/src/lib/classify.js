@@ -117,25 +117,31 @@ function usableGameName(label) {
   return tokens.length >= 2 && tokens.some(t => t.length >= 2);
 }
 
-/** 启动项是否命中 Steam 游戏库（steam = mergeRules 合并出来的索引）。 */
-function matchSteam(item, steam) {
-  if (!item || !steam) return false;
+/** 按 appid 命中索引：steam://rungameid|run|launch/<id>，或启动参数 -applaunch <id>。 */
+function matchSteamAppid(item, idx) {
+  if (!item || !idx || !idx.appids || !idx.appids.size) return false;
   const raw = String(item.path || '').trim();
+  const m = /^steam:\/\/(?:rungameid|run|launch)\/(\d+)/i.exec(raw);
+  if (m && idx.appids.has(m[1])) return true;
   const args = String(item.args || '');
-  // ① appid：steam://rungameid/570、steam://run/570、steam://launch/570；参数 -applaunch 570
-  if (steam.appids && steam.appids.size) {
-    const m = /^steam:\/\/(?:rungameid|run|launch)\/(\d+)/i.exec(raw);
-    if (m && steam.appids.has(m[1])) return true;
-    if (args) {
-      const re = /(?:^|\s)-applaunch\s+(\d+)(?=\s|$)/gi;
-      let mm;
-      while ((mm = re.exec(args))) {
-        if (steam.appids.has(mm[1])) return true;
-      }
+  if (args) {
+    const re = /(?:^|\s)-applaunch\s+(\d+)(?=\s|$)/gi;
+    let mm;
+    while ((mm = re.exec(args))) {
+      if (idx.appids.has(mm[1])) return true;
     }
   }
+  return false;
+}
+
+/** 启动项是否命中 Steam 列表（steam = mergeRules 合并出来的索引）。 */
+function matchSteam(item, steam) {
+  if (!item || !steam) return false;
+  // ① appid：steam://rungameid/570、steam://run/570、steam://launch/570；参数 -applaunch 570
+  if (matchSteamAppid(item, steam)) return true;
   // ② 名字：路径片段（末段文件名去扩展名再试一次）+ 启动项显示名
   if (steam.names && steam.names.size) {
+    const raw = String(item.path || '').trim();
     const test = s => {
       const n = normGameName(s);
       return !!n && steam.names.has(n);
@@ -231,8 +237,17 @@ function classifyItem(item, rules) {
 
   // 1) 类型规则：与路径无关，最确定
   //    ★ v2.0.21 例外：游戏平台协议的 url 归「游戏」，不归「网站」（见 GAME_PROTO）
+  //    ★ v2.0.36：Steam 应用库里标出的**非游戏**应用（Wallpaper Engine / Blender / SteamVR…）
+  //      即使是 steam:// 也归「软件」，不再一律当游戏
   if (TYPE_GROUP[type]) {
-    if (type === 'url' && GAME_PROTO.test(String(item.path || '').trim())) return GAME_GROUP;
+    if (type === 'url') {
+      const rawU = String(item.path || '').trim();
+      if (GAME_PROTO.test(rawU)) {
+        if (/^steam:\/\//i.test(rawU) && rules && rules.steamApps
+          && matchSteamAppid(item, rules.steamApps)) return SOFTWARE_GROUP;
+        return GAME_GROUP;
+      }
+    }
     return TYPE_GROUP[type];
   }
 
@@ -263,8 +278,10 @@ function classifyItem(item, rules) {
   // 4.6) Windows 开始菜单的系统文件夹（附件 / 管理工具 / 系统工具 / 轻松使用 / Windows PowerShell）
   if (SYS_MENU_DIR.test(p)) return SYS_GROUP;
 
-  // 4.7) Steam 游戏库表（v2.0.35）：按 appid 或名字精确匹配 → 游戏
+  // 4.7) Steam 表（v2.0.35）：游戏库按 appid 或名字精确匹配 → 游戏；
+  //      Steam 应用库（v2.0.36，非游戏条目）命中 → 软件
   if (rules && rules.steam && matchSteam(item, rules.steam)) return GAME_GROUP;
+  if (rules && rules.steamApps && matchSteam(item, rules.steamApps)) return SOFTWARE_GROUP;
 
   // 5) 关键词表（顺序即优先级，命中第一个就停）
   const list = (rules && Array.isArray(rules.rules)) ? rules.rules : [];
@@ -318,5 +335,5 @@ function computeMoves(groups, rules, defaultIds) {
 module.exports = {
   BUILTIN_RULES, TYPE_GROUP, SYS_GROUP, SYS_EXE, SYS_MENU_DIR, DOC_GROUP, DOC_EXT, DEV_GROUP, DEV_EXT, DEV_EXE,
   SOFTWARE_GROUP, GAME_GROUP, GAME_PROTO, STEAM_NAME_MIN,
-  parseRules, builtinRules, classifyItem, matchPath, computeMoves, normGameName, usableGameName, matchSteam,
+  parseRules, builtinRules, classifyItem, matchPath, computeMoves, normGameName, usableGameName, matchSteam, matchSteamAppid,
 };

@@ -18,8 +18,9 @@ const OFFICIAL_NAME = '官方规则表（GitHub）';
 const MAX_TABLES = 20;
 const MAX_NAME = 60;
 
-/** 表的内容格式：rules（关键词表）｜ steam（Steam 游戏库，v2.0.35）。 */
+/** 表的内容格式：rules（关键词表）｜steam（Steam 游戏库）｜steam-apps（Steam 非游戏应用库，v2.0.36）。 */
 const STEAM_FORMAT = 'steam-games';
+const STEAM_APPS_FORMAT = 'steam-apps';
 /** 名字精确匹配时，归一化后短于这个长度的游戏名不参与（`V` / `140` / `Sin` 这类会误伤路径片段）。 */
 const STEAM_NAME_MIN = 4;
 
@@ -97,7 +98,7 @@ function normalizeTables(list, officialUrl) {
       kind,
       source,
       enabled: t.enabled !== false,
-      format: t.format === 'steam' ? 'steam' : 'rules',
+      format: (t.format === 'steam' || t.format === 'steam-apps') ? t.format : 'rules',
     });
   }
   return out;
@@ -124,21 +125,27 @@ function makeTableId(existing, now) {
 }
 
 /**
- * 解析一张表内容（复用 classify.parseRules 解析关键词表；Steam 游戏库单独解析）。
- * 支持两种格式：
+ * 解析一张表内容（复用 classify.parseRules 解析关键词表；Steam 库 / 应用库单独解析）。
+ * 支持三种格式：
  *   ① 关键词表：{ version?, rules: [{ group, icon?, match: [...] }] }
  *   ② Steam 游戏库：{ version?, updated?, games: { "appid": "游戏名", ... } }
- *      （带 "format":"steam-games" 或仅有 games 对象时按 Steam 库识别）
- * 返回结果统一带 format = 'rules' | 'steam'；Steam 库额外带 appids / names 两个 Set（已归一化，
- * 供 classify.matchSteam 做精确匹配）。不合法返回 null。
+ *      （带 "format":"steam-games" 或仅有 games 对象时按 Steam 游戏库识别）
+ *   ③ Steam 应用库：{ version?, updated?, apps: { "appid": { name, type } | "应用名" } }
+ *      （带 "format":"steam-apps" 或仅有 apps 对象时按 Steam 应用库识别）
+ * 返回结果统一带 format = 'rules' | 'steam' | 'steam-apps'；Steam 两种库额外带
+ * appids / names 两个 Set（已归一化，供 classify.matchSteam 做精确匹配）。不合法返回 null。
  */
 function parseTable(text) {
   let o;
   try { o = JSON.parse(String(text || '')); } catch { return null; }
   if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const noRules = !Array.isArray(o.rules);
   const looksSteam = o.format === STEAM_FORMAT
-    || (o.games && typeof o.games === 'object' && !Array.isArray(o.games) && !Array.isArray(o.rules));
+    || (noRules && o.games && typeof o.games === 'object' && !Array.isArray(o.games));
   if (looksSteam) return parseSteamObject(o);
+  const looksApps = o.format === STEAM_APPS_FORMAT
+    || (noRules && o.apps && typeof o.apps === 'object' && !Array.isArray(o.apps));
+  if (looksApps) return parseSteamAppsObject(o);
   const r = classify.parseRules(String(text || ''));
   if (!r) return null;
   r.format = 'rules';
@@ -174,15 +181,52 @@ function parseSteamObject(o) {
   };
 }
 
+/** 解析 Steam 应用库（appid → { name, type }，兼容直接给字符串名称）。
+ *  这些是**非游戏** Steam 条目（DLC / 演示 / 工具 / 原声 / 视频 / Wallpaper Engine / Blender…），
+ *  命中后归「软件」而不是「游戏」。至少一条有效记录才算合法。 */
+function parseSteamAppsObject(o) {
+  const apps = o && o.apps;
+  if (!apps || typeof apps !== 'object' || Array.isArray(apps)) return null;
+  const entries = Object.entries(apps);
+  if (!entries.length) return null;
+  const appids = new Set();
+  const names = new Set();
+  let count = 0;
+  for (const [k, v] of entries) {
+    const appid = String(k).trim();
+    if (!/^\d+$/.test(appid)) continue;
+    let label = '';
+    if (typeof v === 'string') label = v;
+    else if (v && typeof v === 'object' && typeof v.name === 'string') label = v.name;
+    label = label.trim();
+    if (!label) continue;
+    count++;
+    appids.add(appid);
+    if (classify.usableGameName(label)) names.add(classify.normGameName(label));
+  }
+  if (!count) return null;
+  return {
+    format: 'steam-apps',
+    version: Number(o.version) || 0,
+    updated: typeof o.updated === 'string' ? o.updated.slice(0, 40) : '',
+    count,
+    appids,
+    names,
+  };
+}
+
 /** 兼容旧调用：只解析关键词表（不识别 Steam 库）。 */
 function parseRulesOnly(text) {
   return classify.parseRules(text);
 }
 
-/** 单张表内容的统计（给列表显示「N 组 / M 个关键词」或「N 个游戏」）。 */
+/** 单张表内容的统计（给列表显示「N 组 / M 个关键词」「N 个游戏」或「N 个应用」）。 */
 function statsOf(parsed) {
   if (parsed && parsed.format === 'steam') {
-    return { groupCount: 0, termCount: 0, steamCount: Number(parsed.count) || 0 };
+    return { groupCount: 0, termCount: 0, steamCount: Number(parsed.count) || 0, appCount: 0 };
+  }
+  if (parsed && parsed.format === 'steam-apps') {
+    return { groupCount: 0, termCount: 0, steamCount: 0, appCount: Number(parsed.count) || 0 };
   }
   const rules = (parsed && Array.isArray(parsed.rules)) ? parsed.rules : [];
   const groups = new Set();
@@ -192,26 +236,33 @@ function statsOf(parsed) {
     groups.add(r.group);
     if (Array.isArray(r.match)) terms += r.match.length;
   }
-  return { groupCount: groups.size, termCount: terms, steamCount: 0 };
+  return { groupCount: groups.size, termCount: terms, steamCount: 0, appCount: 0 };
 }
 
 /**
  * 合并若干张已解析的表 → classify 引擎能吃的规则对象。
  *   - 关键词表：按传入顺序拼进 rules（顺序就是优先级，靠前的先命中）
- *   - Steam 游戏库表：合并成一个 steam 索引（appid / 名字两个 Set 取并集；命中统一归「游戏」）
+ *   - Steam 游戏库表：合并成 steam 索引（命中归「游戏」）
+ *   - Steam 应用库表：合并成 steamApps 索引（命中归「软件」，v2.0.36）
  *   - 空表/坏表跳过；全部没有内容时返回 { version: 0, rules: [] }
  */
 function mergeRules(parts) {
   const rules = [];
   let version = 0;
   let steam = null;
+  let steamApps = null;
   for (const p of (parts || [])) {
     if (!p) continue;
-    if (p.format === 'steam') {
-      if (!steam) steam = { appids: new Set(), names: new Set(), count: 0 };
-      for (const a of p.appids || []) steam.appids.add(a);
-      for (const n of p.names || []) steam.names.add(n);
-      steam.count += Number(p.count) || 0;
+    if (p.format === 'steam' || p.format === 'steam-apps') {
+      const key = p.format === 'steam' ? 'steam' : 'steamApps';
+      let slot = key === 'steam' ? steam : steamApps;
+      if (!slot) {
+        slot = { appids: new Set(), names: new Set(), count: 0 };
+        if (key === 'steam') steam = slot; else steamApps = slot;
+      }
+      for (const a of p.appids || []) slot.appids.add(a);
+      for (const n of p.names || []) slot.names.add(n);
+      slot.count += Number(p.count) || 0;
       const v = Number(p.version) || 0;
       if (v > version) version = v;
       continue;
@@ -226,12 +277,14 @@ function mergeRules(parts) {
   }
   const out = { version, rules };
   if (steam) out.steam = steam;
+  if (steamApps) out.steamApps = steamApps;
   return out;
 }
 
 module.exports = {
   OFFICIAL_ID, OFFICIAL_NAME, MAX_TABLES, MAX_NAME, KIND_LABEL,
-  STEAM_FORMAT, STEAM_NAME_MIN,
+  STEAM_FORMAT, STEAM_APPS_FORMAT, STEAM_NAME_MIN,
   cleanName, tableNameFromSource, officialTable, normalizeTables,
-  validateSource, makeTableId, parseTable, parseRulesOnly, parseSteamObject, statsOf, mergeRules,
+  validateSource, makeTableId, parseTable, parseRulesOnly, parseSteamObject, parseSteamAppsObject,
+  statsOf, mergeRules,
 };
